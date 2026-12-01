@@ -2,13 +2,17 @@
 
 Живой файл. Обновлять в конце **каждой** сессии: что сделано, что в работе, что дальше. Устройство проекта описано в [DEVELOPMENT.md](./DEVELOPMENT.md).
 
-_Последнее обновление: 2026-11-10_
+Tasks with the frontend (`../boilerplate-react`, separate agent) go through [API_HANDOFF.md](./API_HANDOFF.md): check it at the start of each session.
+
+_Последнее обновление: 2026-12-01_
 
 ## Текущее состояние
 
 Готово: регистрация/логин, access + refresh (ротация, сессии в БД), logout, `/auth/me`, роли с `RolesGuard`, сброс пароля по email, верификация email (ссылка или код), отправка писем в фоне, `setup`-скрипт и сиды (admin, settings).
 
-Не начато: CRUD пользователей, API настроек, ограничения для неверифицированных пользователей, миграции.
+Готово также: `POST /contact`, rate limiting, `PATCH /users/me` (свой профиль).
+
+Не начато: admin-CRUD пользователей, смена пароля, API настроек, ограничения для неверифицированных пользователей, миграции.
 
 ## В работе
 
@@ -31,7 +35,9 @@ _Последнее обновление: 2026-11-10_
   - [x] Respond without waiting for SMTP: save to `contact_messages`, then send in background (`sentAt` set on success).
   - [x] Rate limit: 5 per 10 min per IP.
   - [ ] Optional: honeypot field.
-- [ ] `UsersController`: CRUD для admin, обновление своего профиля, смена пароля. Заполнить пустые `create-user.dto.ts` / `update-user.dto.ts`.
+- [ ] `UsersController`: CRUD для admin, смена пароля. Заполнить пустой `create-user.dto.ts`.
+  - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
+- [ ] `RegisterDto.name`: add `@MinLength(2)` to match the frontend schema and `PATCH /users/me` (now only `@IsNotEmpty`).
 - [ ] `SettingsController`: публичный `GET /settings`, `PATCH /settings` для admin.
 - [ ] Решить, что делать с неверифицированными пользователями: guard или флаг в ответе `me`.
 - [ ] Повторная отправка письма с кулдауном.
@@ -63,6 +69,11 @@ _Последнее обновление: 2026-11-10_
 ## Лог сессий
 
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
+
+### 2026-12-01
+- New workflow: tasks with the frontend agent go through `API_HANDOFF.md` (statuses requested → in progress → done / needs changes; we never delete sections, the frontend removes them after integrating; frontend code is read-only for us).
+- First handoff task done: `PATCH /users/me` (`JwtGuard`). `UpdateUserDto`: `name` trimmed, min 2, `null` rejected (`@ValidateIf` instead of `@IsOptional`, column is NOT NULL); `firstName`/`lastName` trimmed, max 50, empty → `null`. `UsersService.updateProfile()`: 409 if the name belongs to another user (own name in another case is fine), 23505 caught for races, returns the updated user. Checked with curl on :3000 (trim, clearing, 409, case change of own name, 400s, extra fields stripped, `{}`). Test users deleted.
+- Noticed: `RegisterDto.name` has no min 2, while the frontend requires it — added to TODO.
 
 ### 2026-11-10
 - Started `POST /contact` for the new frontend contact form. Added `ContactDto` (`name` 2–100, `email`, `subject` 3–150, `message` 10–2000, all trimmed) and `ContactModule`. For now the endpoint only validates and returns `{ message }`; email is the next step. Checked with curl: valid body → 200, spaces-only / too long / bad email / empty body → 400.

@@ -57,7 +57,7 @@ src/
       decorators/        # @Roles(...)
       email-verification/  # сущность + сервис токенов/кодов верификации
       password-resets/     # сущность + сервис токенов сброса пароля
-    users/               # сущность User, UsersService (контроллер пока пустой)
+    users/               # User entity, UsersService, PATCH /users/me (UpdateUserDto)
     sessions/            # сущность Session (хэши refresh-токенов), SessionsService
     settings/            # сущность Settings, SettingsService (контроллер пока пустой)
     mail/                # MailService + templates/*.hbs
@@ -141,9 +141,10 @@ test/                    # e2e
 | POST | `/auth/reset-password` | — | `{ userId, token, newPassword }` | `{ message }` |
 | POST | `/auth/send-verification` | JwtGuard | — | `{ message }` |
 | POST | `/auth/verify-email` | — | `{ userId, tokenOrCode }` | `{ message }` |
+| PATCH | `/users/me` | JwtGuard | `{ name?(min 2), firstName?(max 50), lastName?(max 50) }`, all trimmed; only sent fields change, `""` in first/last name → `null`; `name: null` → 400; other fields stripped | Updated `User` (same as `/auth/me`). 409 if `name` is taken by another user (case-insensitive) |
 | POST | `/contact` | — | `{ name(2–100), email, subject(3–150), message(10–2000) }`, all trimmed | `{ message }` right away. Saves to `contact_messages`, then sends `[Contact] <subject>` to `CONTACT_EMAIL` in background (`replyTo` = sender); `sentAt` is set on success, NULL means not sent |
 
-Контроллеры `/users` и `/settings` объявлены, но роутов в них пока нет.
+Controller `/settings` is declared but has no routes yet. `/users` has only `PATCH /users/me`.
 
 ## Переменные окружения
 
