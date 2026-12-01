@@ -110,4 +110,17 @@ export class MailService {
         })
     }
 
+    // Notice after the password was changed by the logged-in user. Link to "Forgot password" only, no tokens
+    async sendPasswordChanged(email: string, name: string, forgotUrl: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Your Password Was Changed',
+            template: 'password-changed',
+            context: {
+                name,
+                forgotUrl,
+            }
+        })
+    }
+
 }

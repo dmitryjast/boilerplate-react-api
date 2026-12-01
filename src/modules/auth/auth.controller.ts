@@ -1,4 +1,4 @@
-import { Controller, Post, Get, Body, Res, Req, HttpCode, UseGuards, Request } from '@nestjs/common';
+import { Controller, Post, Get, Delete, Body, Res, Req, HttpCode, UseGuards, Request } from '@nestjs/common';
 import { Response, Request as ExpressRequest } from 'express';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
@@ -8,6 +8,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
 import { ConfirmEmailChangeDto } from './dto/confirm-email-change.dto';
 import { CancelEmailChangeDto } from './dto/cancel-email-change.dto';
+import { ChangePasswordDto } from './dto/change-password.dto';
 import { EmailChangeService } from '../users/email-change/email-change.service';
 import { ConfigService } from '@nestjs/config';
 import { JwtGuard } from './guards/jwt.guard';
@@ -44,9 +45,23 @@ export class AuthController {
     @HttpCode(200)
     @UseGuards(JwtGuard)
     async logout(@Request() req, @Res({ passthrough: true }) res: Response) {
-        await this.authService.logout(req.user.userId)
+        // Only this browser's session; other devices stay logged in
+        await this.authService.logout(req.user.userId, req.cookies?.refreshToken)
         res.clearCookie('refreshToken')
         return { message: 'Logged out successfully.' }
+    }
+
+    // "Sign out of all other devices" without changing the password (e.g. a lost phone)
+    @Delete('sessions')
+    @Throttle({ default: { limit: 10, ttl: minutes(15) } })
+    @UseGuards(JwtGuard)
+    async endOtherSessions(@Request() req, @Res({ passthrough: true }) res: Response) {
+        const newRefreshToken = await this.authService.endOtherSessions(req.user.userId, req.cookies?.refreshToken)
+        // This browser's session couldn't be identified, so all were ended: continue with a new one
+        if(newRefreshToken) {
+            this.setRefreshTokenCookie(res, newRefreshToken)
+        }
+        return { message: 'Other sessions ended.' }
     }
 
     @Post('forgot-password')
@@ -61,6 +76,25 @@ export class AuthController {
     @HttpCode(200)
     async resetPassword(@Body() dto: ResetPasswordDto) {
         return await this.authService.resetPassword(dto.userId, dto.token, dto.newPassword)
+    }
+
+    // Checks the password, so limited like login
+    @Post('change-password')
+    @Throttle({ default: { limit: 10, ttl: minutes(15) } })
+    @HttpCode(200)
+    @UseGuards(JwtGuard)
+    async changePassword(@Request() req, @Body() dto: ChangePasswordDto, @Res({ passthrough: true }) res: Response) {
+        const { refreshToken } = await this.authService.changePassword(
+            req.user.userId,
+            dto.currentPassword,
+            dto.newPassword,
+            dto.logoutOtherDevices ?? true,
+        )
+        // Other devices were logged out: this device continues with a new session
+        if(refreshToken) {
+            this.setRefreshTokenCookie(res, refreshToken)
+        }
+        return { message: 'Password changed.' }
     }
 
     @Post('send-verification')

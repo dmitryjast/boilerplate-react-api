@@ -75,7 +75,7 @@ test/                    # e2e
 - **Refresh token** — JWT на **30 дней**, payload `{ userId }`. Хранится только в **httpOnly cookie** `refreshToken` (`sameSite: lax`, `secure` при `NODE_ENV=prod`).
 - Каждый логин создаёт запись в `sessions` с **bcrypt-хэшем** refresh-токена, так что у пользователя может быть несколько устройств.
 - `/auth/refresh` делает **ротацию**: ищет сессию, сравнивая токен со всеми сессиями пользователя, удаляет её и выдаёт новую пару токенов.
-- `/auth/logout` удаляет **все** сессии пользователя (выход со всех устройств).
+- `/auth/logout` ends only this browser's session (found by the refresh cookie via `SessionsService.findByRefreshToken`, bcrypt over the user's sessions) and clears the cookie. `DELETE /auth/sessions` ends all others; if the current session can't be identified it ends all and issues a fresh session + cookie (`AuthService.startFreshSession`, also used by change-password). Expired sessions of the user are deleted on every new session (`saveSession`). No sessions list (decided with the user).
 - Оба токена подписаны одним `JWT_SECRET`. Сроки жизни зашиты в `AuthService.generateTokens`, а `JWT_EXPIRES_IN` из `.env` перекрывается.
 
 ### Роли
@@ -91,6 +91,7 @@ test/                    # e2e
 - Способ верификации задаётся в `EMAIL_VERIFICATION_METHOD`: `link` (по умолчанию) или `code`.
   - `link`: 32-байтный hex-токен, ссылка `FRONTEND_URL/verify-email?token=…&userId=…`.
   - `code`: 6 hex-символов в верхнем регистре.
+- Change password while logged in (`AuthService.changePassword`): like reset, it cancels a pending email change. "Log out other devices" is done by deleting **all** sessions and issuing a new session + cookie to the current device (no need to identify the current session; its old refresh token dies too).
 - Refresh tokens contain a random `jti` (otherwise two tokens issued to one user in the same second are identical and sessions can't be told apart).
 - Сброс пароля: токен, ссылка `FRONTEND_URL/reset-password?token=…&userId=…`. После успешного сброса удаляются **все сессии** пользователя: старые refresh-токены перестают работать, и нужно войти заново.
 - Все токены и коды хранятся **в виде bcrypt-хэшей**, живут **1 час**, на пользователя одна активная запись (старая удаляется при создании новой).
@@ -144,12 +145,14 @@ test/                    # e2e
 | POST | `/auth/register` | — | `{ name, email, password(min 8) }` | `{ accessToken }` + cookie. 409, если имя или email заняты (без учёта регистра) |
 | POST | `/auth/login` | — | `{ email, password }` | `{ accessToken }` + cookie |
 | POST | `/auth/refresh` | RefreshGuard (cookie) | — | `{ accessToken }` + новый cookie |
-| POST | `/auth/logout` | JwtGuard | — | `{ message }`, cookie очищается |
+| POST | `/auth/logout` | JwtGuard | — (refresh cookie) | `{ message }`, ends only this browser's session, cookie cleared |
+| DELETE | `/auth/sessions` | JwtGuard | — (refresh cookie) | `{ message: 'Other sessions ended.' }`; new cookie if the current session couldn't be identified. 10 / 15 min |
 | GET | `/auth/me` | JwtGuard | — | `User` без пароля + `pendingEmail` (string or null) |
 | POST | `/auth/forgot-password` | — | `{ email }` | `{ message }` |
 | POST | `/auth/reset-password` | — | `{ userId, token, newPassword }` | `{ message }` |
 | POST | `/auth/send-verification` | JwtGuard | — | `{ message }` |
 | POST | `/auth/verify-email` | — | `{ userId, tokenOrCode }` | `{ message }` |
+| POST | `/auth/change-password` | JwtGuard | `{ currentPassword, newPassword(min 8), logoutOtherDevices?(default true) }` | `{ message: 'Password changed.' }`. With `logoutOtherDevices` all sessions are deleted and this device gets a new one (new refresh cookie). Cancels a pending email change, notice email with a link to `/forgot`. 400 wrong / same password. 10 / 15 min |
 | POST | `/auth/confirm-email-change` | — | `{ userId, token, logoutOtherDevices?(default true) }` | `{ message: 'Email changed.' }`. 400 invalid/expired/none, 409 email taken meanwhile (pending change is dropped). 10 / 15 min |
 | POST | `/auth/cancel-email-change` | — | `{ userId, token }` (cancel token from the old-email notice) | `{ message }`; deletes the pending change and all sessions. 400 invalid/used. 10 / 15 min |
 | PATCH | `/users/me` | JwtGuard | `{ name?(min 2), firstName?(max 50), lastName?(max 50) }`, all trimmed; only sent fields change, `""` in first/last name → `null`; `name: null` → 400; other fields stripped | Updated `User` (same as `/auth/me`). 409 if `name` is taken by another user (case-insensitive) |

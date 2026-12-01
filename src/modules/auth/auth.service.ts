@@ -1,4 +1,4 @@
-import { Injectable, ConflictException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { QueryFailedError } from 'typeorm';
 
@@ -111,8 +111,21 @@ export class AuthService {
         }
     }
 
-    async logout(userId: number): Promise<void> {
-        await this.sessionsService.deleteByUserId(userId)
+    // Ends only the session of this browser (found by its refresh cookie). Other devices stay logged in
+    async logout(userId: number, refreshToken?: string): Promise<void> {
+        const session = await this.sessionsService.findByRefreshToken(userId, refreshToken)
+        if(session) {
+            await this.sessionsService.deleteById(session.id)
+        }
+    }
+
+    // End all sessions except this browser's. If this browser's session can't be identified (no or unknown cookie),
+    // end all and return a new refresh token for a fresh session, so this device stays logged in
+    async endOtherSessions(userId: number, refreshToken?: string): Promise<string | null> {
+        if(await this.sessionsService.deleteAllExcept(userId, refreshToken)) {
+            return null
+        }
+        return await this.startFreshSession(userId)
     }
 
     async forgotPassword(email: string) {
@@ -249,6 +262,43 @@ export class AuthService {
         return { accessToken, refreshToken }
     }
 
+    // Change password while logged in. Returns a new refresh token when other devices were logged out:
+    // all sessions are deleted and this device gets a fresh one, so it stays logged in even if its
+    // current session can't be identified, and its old refresh token stops working too
+    async changePassword(userId: number, currentPassword: string, newPassword: string, logoutOtherDevices: boolean) {
+        const user = await this.usersService.findOne(userId)
+        if(!user) {
+            throw new UnauthorizedException('User not found.')
+        }
+
+        // 400, not 401: the frontend treats 401 as an expired session
+        if(!(await bcrypt.compare(currentPassword, user.password))) {
+            throw new BadRequestException('Current password is incorrect.')
+        }
+
+        if(await bcrypt.compare(newPassword, user.password)) {
+            throw new BadRequestException('New password must be different from the current one.')
+        }
+
+        await this.usersService.updatePassword(userId, newPassword)
+
+        // Drop a pending email change: it may have been requested by someone who knew the old password
+        await this.emailChangeService.cancel(userId)
+
+        let refreshToken: string | null = null
+        if(logoutOtherDevices) {
+            await this.sessionsService.deleteByUserId(userId)
+            refreshToken = await this.startFreshSession(userId)
+        }
+
+        const forgotUrl = `${process.env.FRONTEND_URL}/forgot`
+        this.mailService.sendPasswordChanged(user.email, user.name, forgotUrl).catch(err =>
+            console.error('Failed to send password changed notice:', err)
+        )
+
+        return { refreshToken }
+    }
+
     async me(userId: number) {
         const user = await this.usersService.findOne(userId)
 
@@ -304,7 +354,21 @@ export class AuthService {
         return { accessToken, refreshToken: newRefreshToken }
     }
 
+    // New session for this device; returns its refresh token (to be set as the cookie)
+    private async startFreshSession(userId: number): Promise<string> {
+        const user = await this.usersService.findOne(userId)
+        if(!user) {
+            throw new UnauthorizedException('User not found.')
+        }
+        const { refreshToken } = await this.generateTokens({ userId: user.id, email: user.email, role: user.userRole })
+        await this.saveSession({ userId: user.id, refreshToken })
+        return refreshToken
+    }
+
     private async saveSession({ userId, refreshToken }: SessionDto) {
+        // Housekeeping: drop this user's expired sessions so the table doesn't grow forever
+        await this.sessionsService.deleteExpiredByUserId(userId)
+
         const hashedRefreshToken = await bcrypt.hash(refreshToken, 10)
 
         await this.sessionsService.create({

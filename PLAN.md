@@ -12,7 +12,7 @@ _Последнее обновление: 2026-12-01_
 
 Готово также: `POST /contact`, rate limiting, `PATCH /users/me` (свой профиль), смена email с подтверждением по ссылке.
 
-Не начато: admin-CRUD пользователей, смена пароля, API настроек, ограничения для неверифицированных пользователей, миграции.
+Не начато: admin-CRUD пользователей, API настроек, ограничения для неверифицированных пользователей, миграции.
 
 ## В работе
 
@@ -35,17 +35,18 @@ _Последнее обновление: 2026-12-01_
   - [x] Respond without waiting for SMTP: save to `contact_messages`, then send in background (`sentAt` set on success).
   - [x] Rate limit: 5 per 10 min per IP.
   - [ ] Optional: honeypot field.
-- [ ] `UsersController`: CRUD для admin, смена пароля. Заполнить пустой `create-user.dto.ts`.
+- [ ] `UsersController`: CRUD для admin. Заполнить пустой `create-user.dto.ts`.
+  - [x] Change password while logged in: `POST /auth/change-password` (handoff task).
   - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
   - [x] `DELETE /users/me` — delete own account (handoff task).
   - [x] User picture: `POST` / `DELETE /users/me/picture` (handoff task).
   - [x] Email change: `POST /users/me/email`, `POST /auth/confirm-email-change`, `DELETE /users/me/email`, `pendingEmail` in `me` (handoff task).
 - [ ] `RegisterDto.name`: add `@MinLength(2)` to match the frontend schema and `PATCH /users/me` (now only `@IsNotEmpty`).
-- [ ] `SettingsController`: публичный `GET /settings`, `PATCH /settings` для admin.
+- [ ] `SettingsController`: публичный `GET /settings`, `PATCH /settings` для admin. Uploads for `logo` / `favicon` should reuse `FileStorage` (`storage/` module), like user pictures.
 - [ ] Решить, что делать с неверифицированными пользователями: guard или флаг в ответе `me`.
 - [ ] Повторная отправка письма с кулдауном.
-- [ ] Заполнять `sessions.device` (User-Agent) и добавить управление сессиями (список, выход с одного устройства).
-- [ ] Чистить просроченные сессии, токены верификации и сброса (cron или при обращении).
+- [x] ~~Sessions list~~ — decided with the user (2026-12-01) not to build it; instead logout ends only the current session and `DELETE /auth/sessions` ends all others. `sessions.device` stays unused (could be dropped). If the list is ever needed: rotate the refresh token inside the same session row (stable id/createdAt), put `sid` in both tokens, store UA/IP/lastUsedAt, `ua-parser-js@1` (v2 is AGPL).
+- [ ] Чистить просроченные сессии, токены верификации и сброса (cron или при обращении). Sessions: per user on every new session — done; users who never come back still leave rows (needs a periodic job).
 
 ### P3 — инфраструктура и качество
 - [ ] Email queue (BullMQ + Redis) with retries: requests only enqueue the email and respond at once, a worker sends it and retries on SMTP errors. Then `forgot-password` / `send-verification` stop waiting for SMTP too. Not now, later.
@@ -68,7 +69,7 @@ _Последнее обновление: 2026-12-01_
 
 - Логин без подтверждённого email: разрешать или блокировать?
 - Нужен ли глобальный префикс `/api`?
-- `logout` сейчас выходит со всех устройств. Нужен ли выход только с текущего?
+- ~~`logout` сейчас выходит со всех устройств. Нужен ли выход только с текущего?~~ Resolved 2026-12-01: only the current one.
 - Где будут храниться файлы (`userPicture`, `logo`, `favicon`): локально или в S3? For now local `uploads/` behind `FileStorage`; S3 = new class + one line in `StorageModule`. For prod with local files: Docker volume + backups.
 
 ## Лог сессий
@@ -76,12 +77,15 @@ _Последнее обновление: 2026-12-01_
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
 
 ### 2026-12-01
+- Handoff task 6 (active sessions) done in reduced scope after discussing with the user: no sessions list. `logout` ends only the current session (by cookie), `DELETE /auth/sessions` ends all others (or all + fresh session/cookie if the current one isn't identified), expired sessions of the user are deleted on every new session. Refactored: `SessionsService.findByRefreshToken`, `deleteAllExcept` returns whether it kept one, `deleteExpiredByUserId`; `AuthService.startFreshSession` shared with change-password. Checked with curl on :3000 (expired rows removed on login; logout keeps other devices; logout without cookie changes nothing; end-others keeps the cookie's session, others 401; without cookie → 1 fresh session + Set-Cookie, all old cookies 401; no token 401). Test user deleted.
+- Found: the frontend runs parallel refreshes with the same token (explains two sessions created in the same ms seen earlier) → new backend → frontend request "single refresh call" in `API_HANDOFF.md`. Possible later: refresh-token reuse detection, only after that is fixed.
+- Handoff task 5 done: `POST /auth/change-password` (`JwtGuard`, 10/15 min). Wrong / same password → 400, cancels a pending email change, `password-changed.hbs` notice with a link to `${FRONTEND_URL}/forgot`. `logoutOtherDevices` (default true): delete all sessions + issue a new session and refresh cookie to this device, instead of identifying the current session as the frontend suggested (always works, also kills this device's old refresh token) — explained in the Response. Checked with curl on :3000: validation 400s, no token 401; success → 1 session, new Set-Cookie, old cookie 401, other device 401, new cookie 200, same access token still 200, pending change gone, old password login 401; with `false` → no Set-Cookie, sessions unchanged. Test user deleted.
 - Handoff task 4 done: user picture upload/remove (the frontend renamed "avatar" → "picture" mid-task). User installed `sharp` 0.35.6 and `@types/multer`. New `storage/` module (`FileStorage` abstract + `LocalFileStorage`, `fileUrl()`), `UserPictureService`, static `/uploads` in `main.ts`, `/uploads` in `.gitignore`, new env `PUBLIC_URL` (added to `.env`, `.env.example`, `setup.js`). DB keeps the key, responses get the full URL via `@Transform` on `User.userPicture`. Checked with curl on :3000 with generated files: JPG with EXIF / PNG / WebP → 200, stored WebP 256×256 without EXIF/ICC/XMP; GIF, SVG, HTML-as-.jpg, truncated JPEG → 400; 5.9 MB → 413; 20000×20000 PNG bomb (1.2 MB) → 400 "resolution too large" (`sharp.metadata()` itself throws on the pixel limit); wrong field / 2 files / extra field / no file → 400; old file deleted on re-upload; remove → null + file gone + old URL 404; account deletion removes the file; static headers (nosniff, CSP, CORP, immutable 1y cache), no dir listing, traversal → 404. Throttle (10/15 min) was hit during testing as expected. Test user deleted, `uploads/` empty.
 - At the user's request set `userRole = admin` for `admin@mail.com` (id 7) by SQL: the local DB had no admin, so the 403 protection of `DELETE /users/me` didn't cover it. `settings` still has 0 rows (`npm run seed` is safe now: it skips the admin and creates settings).
 - Handoff task 3 done: `DELETE /users/me` (password, 403 for admins, hard delete via CASCADE, refresh cookie cleared, `account-deleted.hbs` notice in background, 10 / 15 min). `UsersService` now uses `MailService`. Checked with curl on :3000: empty / missing / wrong password → 400, admin → 403 (nothing deleted), success → 200 + cookie cleared + user and all 4 child rows gone, then old access token → 401 on `me`, refresh 401, login 401, repeat delete 404, no token 401. Test user deleted. Possible later: grace period instead of hard delete (frontend mentioned).
 - Frontend finished both handoffs: email change is integrated (Profile → Email, `/confirm-email-change` with the "Log out of all other devices" checkbox, `/cancel-email-change`), and tokens are removed from the URL on `/reset-password`, `/verify-email` and both email-change pages + global `strict-origin-when-cross-origin` referrer policy. Checked in their code (read-only), contract matches. Our request section removed from `API_HANDOFF.md`; the file has no open tasks now.
 - Security review of the email change, after questions from the user. Added: (1) `resetPassword` deletes a pending email change (before, a change requested by someone with a stolen password survived a password reset); (2) "It wasn't me" link in the old-email notice: separate `cancelToken`, `POST /auth/cancel-email-change` deletes the change and all sessions; (3) `logoutOtherDevices` on confirm (default true, the user asked for it to be a choice), keeps the confirming browser's session via `SessionsService.deleteAllExcept()`. The choice is on confirm, not on request: the session id changes on every refresh (≤15 min), so a session remembered at request time would be gone by then. Found and fixed while testing: refresh tokens had only `{ userId, iat }`, so two issued in the same second were identical → added `jti`. All checked with curl on :3000 (reset drops pending; cancel link 400/200/reused 400, sessions → 0; confirm with false keeps all, default keeps only the cookie's session, others get 401 on refresh; without cookie → 0 sessions; non-boolean → 400). Handoff Response updated; new backend → frontend request: remove tokens from the URL after reading.
-- TODO when password change is implemented: it must also call `EmailChangeService.cancel()` and probably end other sessions.
+- TODO when password change is implemented: it must also call `EmailChangeService.cancel()` and probably end other sessions. → Done the same day, see the entry above.
 - Handoff task 2 done: email change. New entity `EmailChange` (`email_changes`, created by `synchronize`) and `EmailChangeService` in `users/email-change/`, exported from `UsersModule` (which now imports `MailModule`). 3 new templates: `email-change-confirm`, `email-change-requested`, `email-changed`. All emails in background. Checked with curl on :3000: wrong password / same email (any case) / bad body → 400, taken email → 409, `pendingEmail` in `me` and `PATCH /users/me`, cancel (twice → 200), expired → `pendingEmail` null + confirm 400, email taken before confirm → 409 and pending dropped, wrong token / unknown user / reused link → 400, success → email + `verifiedAt` changed, login works with the new email and fails with the old one. Confirm was tested by writing a bcrypt hash of a known token to the DB (the real token is only in the email). Emails themselves were not checked in Mailtrap. Test users deleted.
 - New workflow: tasks with the frontend agent go through `API_HANDOFF.md` (statuses requested → in progress → done / needs changes; we never delete sections, the frontend removes them after integrating; frontend code is read-only for us).
 - First handoff task done: `PATCH /users/me` (`JwtGuard`). `UpdateUserDto`: `name` trimmed, min 2, `null` rejected (`@ValidateIf` instead of `@IsOptional`, column is NOT NULL); `firstName`/`lastName` trimmed, max 50, empty → `null`. `UsersService.updateProfile()`: 409 if the name belongs to another user (own name in another case is fine), 23505 caught for races, returns the updated user. Checked with curl on :3000 (trim, clearing, 409, case change of own name, 400s, extra fields stripped, `{}`). Test users deleted.
