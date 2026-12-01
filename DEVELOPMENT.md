@@ -61,6 +61,7 @@ src/
     sessions/            # сущность Session (хэши refresh-токенов), SessionsService
     settings/            # сущность Settings, SettingsService (контроллер пока пустой)
     mail/                # MailService + templates/*.hbs
+    storage/             # FileStorage (abstract) + LocalFileStorage → uploads/; fileUrl(key) builds public URLs
     contact/             # POST /contact: contact form (ContactDto)
 test/                    # e2e
 ```
@@ -120,6 +121,10 @@ test/                    # e2e
 ### База данных
 - `synchronize: true` везде, кроме `NODE_ENV=prod`. Схема берётся из сущностей, миграций нет.
 - Сущности подхватываются по маске `**/*.entity{.ts,.js}`.
+- User pictures (`UserPictureService`): multer keeps the upload in memory (2 MB, 1 file, 0 fields). `sharp` checks the type by content (jpeg/png/webp; `limitInputPixels` 40 MP against decompression bombs), auto-rotates, crops to 256×256 and re-encodes to WebP — only the re-encoded image is stored, so no metadata or hidden payload survives. Random UUID name per upload, the old file is deleted (best effort), also on account deletion.
+- Files go through the `FileStorage` abstract class (`storage/`), bound to `LocalFileStorage` in `StorageModule` — swap that one line to move to S3. `LocalFileStorage` writes to `<cwd>/uploads` (gitignored), never overwrites (`wx`) and refuses keys that resolve outside the folder.
+- `users.userPicture` holds the storage **key**, not a URL; `@Transform` on the entity turns it into `fileUrl(key)` = `PUBLIC_URL/uploads/<key>` in responses (values that already start with `http` are passed through).
+- `/uploads` is served by `useStaticAssets` in `main.ts`: public (unguessable names instead of auth, `<img>` can't send a token), no index/dotfiles, headers `nosniff`, `CSP default-src 'none'`, `CORP cross-origin`, `max-age=1y, immutable`. In prod, the `uploads/` folder must be on persistent storage (a Docker volume) and backed up.
 - Own account deletion (`UsersService.deleteAccount`) is a hard delete: relies on `ON DELETE CASCADE` of every child table, so any new table with `userId` must have `onDelete: 'CASCADE'` too. Admins can't delete themselves (403).
 - Таблицы: `users`, `sessions`, `email_verifications`, `password_resets`, `email_changes`, `settings`, `contact_messages`. У дочерних таблиц `ON DELETE CASCADE` на `users`.
 - `users.name` и `users.email` имеют тип **`citext`** (расширение Postgres, TypeORM ставит его сам). Значение хранится в исходном регистре (`IvanPetrov`), а сравнение и уникальность работают без учёта регистра. Поэтому `findByEmail` и `findByName` регистронезависимы без изменений в запросах. `name` — уникальный никнейм, настоящее имя хранится в `firstName` и `lastName`.
@@ -149,6 +154,9 @@ test/                    # e2e
 | POST | `/auth/cancel-email-change` | — | `{ userId, token }` (cancel token from the old-email notice) | `{ message }`; deletes the pending change and all sessions. 400 invalid/used. 10 / 15 min |
 | PATCH | `/users/me` | JwtGuard | `{ name?(min 2), firstName?(max 50), lastName?(max 50) }`, all trimmed; only sent fields change, `""` in first/last name → `null`; `name: null` → 400; other fields stripped | Updated `User` (same as `/auth/me`). 409 if `name` is taken by another user (case-insensitive) |
 | DELETE | `/users/me` | JwtGuard | `{ currentPassword }` | `{ message: 'Account deleted.' }`, refresh cookie cleared, notice email in background. Hard delete, children go by CASCADE. 400 wrong password, 403 admin. 10 / 15 min |
+| POST | `/users/me/picture` | JwtGuard | multipart, one file `picture` (JPG/PNG/WebP, ≤2 MB, ≤40 MP) | Updated `User`, `userPicture` = full URL. 400 bad/unsupported/corrupted/too many pixels/no file, 413 over 2 MB. 10 / 15 min |
+| DELETE | `/users/me/picture` | JwtGuard | — | Updated `User` with `userPicture: null`, 200 also when there was none |
+| GET | `/uploads/user-pictures/<uuid>.webp` | — | — | Static file (see «User pictures») |
 | POST | `/users/me/email` | JwtGuard | `{ newEmail, currentPassword }` | `{ message, pendingEmail }`. 400 wrong password / same email, 409 email taken. 10 / 15 min |
 | DELETE | `/users/me/email` | JwtGuard | — | `{ message }`, 200 even if nothing was pending |
 | POST | `/contact` | — | `{ name(2–100), email, subject(3–150), message(10–2000) }`, all trimmed | `{ message }` right away. Saves to `contact_messages`, then sends `[Contact] <subject>` to `CONTACT_EMAIL` in background (`replyTo` = sender); `sentAt` is set on success, NULL means not sent |
@@ -169,6 +177,7 @@ Controller `/settings` is declared but has no routes yet. `/users` has only the 
 | `JWT_SECRET` | генерируется | секрет для подписи обоих токенов |
 | `JWT_EXPIRES_IN` | `7d` | по факту перекрывается (см. «Аутентификация») |
 | `FRONTEND_URL` | `http://localhost:5173` | CORS и ссылки в письмах |
+| `PUBLIC_URL` | `http://localhost:<PORT>` | public URL of this API, used to build links to uploaded files (`userPicture`). Set the real domain in prod |
 | `SMTP_HOST` / `SMTP_PORT` | — / `587` | SMTP-сервер |
 | `SMTP_USER` / `SMTP_PASSWORD` | — | SMTP-логин (для Gmail нужен app password) |
 | `SMTP_FROM` | `SMTP_USER` | отправитель |

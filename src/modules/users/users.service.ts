@@ -94,7 +94,8 @@ export class UsersService {
     }
 
     // Delete own account (hard delete). Sessions, tokens and a pending email change go with it (ON DELETE CASCADE)
-    async deleteAccount(userId: number, currentPassword: string): Promise<void> {
+    // Returns the user picture key, so the caller can delete the file
+    async deleteAccount(userId: number, currentPassword: string): Promise<string | null> {
         const user = await this.findOne(userId)
         if(!user) {
             throw new NotFoundException('User not found.')
@@ -115,6 +116,8 @@ export class UsersService {
         this.mailService.sendAccountDeleted(user.email, user.name).catch(err =>
             console.error('Failed to send account deleted notice:', err)
         )
+
+        return user.userPicture ?? null
     }
 
     async verify(userId: number): Promise<void> {

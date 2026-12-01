@@ -1,4 +1,6 @@
-import { Body, Controller, Delete, HttpCode, Patch, Post, Request, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, HttpCode, Patch, Post, Request, Res, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { memoryStorage } from 'multer';
 import { Response } from 'express';
 import { Throttle, minutes } from '@nestjs/throttler';
 import { JwtGuard } from '../auth/guards/jwt.guard';
@@ -7,6 +9,7 @@ import { EmailChangeService } from './email-change/email-change.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { ChangeEmailDto } from './dto/change-email.dto';
 import { DeleteAccountDto } from './dto/delete-account.dto';
+import { PICTURE_MAX_BYTES, UserPictureService } from './picture/user-picture.service';
 
 @Controller('users')
 export class UsersController {
@@ -14,6 +17,7 @@ export class UsersController {
     constructor(
         private usersService: UsersService,
         private emailChangeService: EmailChangeService,
+        private userPictureService: UserPictureService,
     ) {}
 
     @Patch('me')
@@ -23,12 +27,34 @@ export class UsersController {
         return await this.emailChangeService.withPendingEmail(user)
     }
 
+    // Upload a user picture. Files over the limit are cut off by multer → 413
+    @Post('me/picture')
+    @Throttle({ default: { limit: 10, ttl: minutes(15) } })
+    @HttpCode(200)
+    @UseGuards(JwtGuard)
+    @UseInterceptors(FileInterceptor('picture', {
+        storage: memoryStorage(), // never write the raw upload to disk
+        limits: { fileSize: PICTURE_MAX_BYTES, files: 1, fields: 0 },
+    }))
+    async uploadPicture(@Request() req, @UploadedFile() file: Express.Multer.File | undefined) {
+        const user = await this.userPictureService.upload(req.user.userId, file)
+        return await this.emailChangeService.withPendingEmail(user)
+    }
+
+    @Delete('me/picture')
+    @UseGuards(JwtGuard)
+    async removePicture(@Request() req) {
+        const user = await this.userPictureService.remove(req.user.userId)
+        return await this.emailChangeService.withPendingEmail(user)
+    }
+
     // Delete own account: checks the password, so limited like login
     @Delete('me')
     @Throttle({ default: { limit: 10, ttl: minutes(15) } })
     @UseGuards(JwtGuard)
     async deleteMe(@Request() req, @Body() dto: DeleteAccountDto, @Res({ passthrough: true }) res: Response) {
-        await this.usersService.deleteAccount(req.user.userId, dto.currentPassword)
+        const pictureKey = await this.usersService.deleteAccount(req.user.userId, dto.currentPassword)
+        await this.userPictureService.deleteFile(pictureKey)
         res.clearCookie('refreshToken')
         return { message: 'Account deleted.' }
     }

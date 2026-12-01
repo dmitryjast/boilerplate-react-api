@@ -6,6 +6,7 @@ import { ClassSerializerInterceptor, ValidationPipe } from '@nestjs/common'; // 
 import { Reflector } from '@nestjs/core'; // Read metadata of decorators
 
 import cookieParser from 'cookie-parser';
+import { UPLOADS_DIR } from './modules/storage/local-file-storage';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
@@ -39,6 +40,22 @@ async function bootstrap() {
     whitelist: true, // Strip properties without class-validator decorators
     transform: true, // Turn request body into DTO class instance
   }))
+
+  // Uploaded files (user pictures). Only this folder, no directory listing, no dotfiles.
+  // nosniff: the browser must trust Content-Type (image/webp) and never run a file as HTML/JS
+  app.useStaticAssets(UPLOADS_DIR, {
+    prefix: '/uploads/',
+    index: false,
+    dotfiles: 'deny',
+    fallthrough: true,
+    maxAge: '365d', // file names are random and never reused, so a file never changes
+    immutable: true,
+    setHeaders: (res) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff')
+      res.setHeader('Content-Security-Policy', "default-src 'none'")
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin') // <img> on the frontend's origin
+    },
+  })
 
   app.use(cookieParser()) // Enable cookie parsing for HttpOnly cookies
   app.useGlobalInterceptors(new ClassSerializerInterceptor(app.get(Reflector))) // Automatically exclude @Exclude() fields from responses

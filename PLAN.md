@@ -38,6 +38,7 @@ _Последнее обновление: 2026-12-01_
 - [ ] `UsersController`: CRUD для admin, смена пароля. Заполнить пустой `create-user.dto.ts`.
   - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
   - [x] `DELETE /users/me` — delete own account (handoff task).
+  - [x] User picture: `POST` / `DELETE /users/me/picture` (handoff task).
   - [x] Email change: `POST /users/me/email`, `POST /auth/confirm-email-change`, `DELETE /users/me/email`, `pendingEmail` in `me` (handoff task).
 - [ ] `RegisterDto.name`: add `@MinLength(2)` to match the frontend schema and `PATCH /users/me` (now only `@IsNotEmpty`).
 - [ ] `SettingsController`: публичный `GET /settings`, `PATCH /settings` для admin.
@@ -59,6 +60,7 @@ _Последнее обновление: 2026-12-01_
 - [ ] Миграция для прода: `CREATE EXTENSION citext` и перевод `users.name` и `users.email` в `citext` (см. DEVELOPMENT.md → «База данных»).
 - [ ] Swagger (`@nestjs/swagger`).
 - [ ] Docker / docker-compose (api + postgres).
+- [ ] Move file storage to S3 (or R2 / Spaces / MinIO) — decided with the user to do later, before deploying to Docker / cloud or running more than one API instance. Steps: `S3FileStorage` (`put` / `delete` via `@aws-sdk/client-s3`), switch `useClass` in `StorageModule`, `fileUrl()` → bucket / CDN URL, env for keys and bucket, copy existing `uploads/` files with the same keys (DB stores keys, so no data migration).
 - [ ] Почистить README от шаблона NestJS.
 - [ ] `admin.seed.ts`: no validation — email format, password min 8, trimming; if the email is already taken `create()` crashes with a raw unique violation; admin is created unverified (`verifiedAt` null).
 
@@ -67,13 +69,14 @@ _Последнее обновление: 2026-12-01_
 - Логин без подтверждённого email: разрешать или блокировать?
 - Нужен ли глобальный префикс `/api`?
 - `logout` сейчас выходит со всех устройств. Нужен ли выход только с текущего?
-- Где будут храниться файлы (`userPicture`, `logo`, `favicon`): локально или в S3?
+- Где будут храниться файлы (`userPicture`, `logo`, `favicon`): локально или в S3? For now local `uploads/` behind `FileStorage`; S3 = new class + one line in `StorageModule`. For prod with local files: Docker volume + backups.
 
 ## Лог сессий
 
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
 
 ### 2026-12-01
+- Handoff task 4 done: user picture upload/remove (the frontend renamed "avatar" → "picture" mid-task). User installed `sharp` 0.35.6 and `@types/multer`. New `storage/` module (`FileStorage` abstract + `LocalFileStorage`, `fileUrl()`), `UserPictureService`, static `/uploads` in `main.ts`, `/uploads` in `.gitignore`, new env `PUBLIC_URL` (added to `.env`, `.env.example`, `setup.js`). DB keeps the key, responses get the full URL via `@Transform` on `User.userPicture`. Checked with curl on :3000 with generated files: JPG with EXIF / PNG / WebP → 200, stored WebP 256×256 without EXIF/ICC/XMP; GIF, SVG, HTML-as-.jpg, truncated JPEG → 400; 5.9 MB → 413; 20000×20000 PNG bomb (1.2 MB) → 400 "resolution too large" (`sharp.metadata()` itself throws on the pixel limit); wrong field / 2 files / extra field / no file → 400; old file deleted on re-upload; remove → null + file gone + old URL 404; account deletion removes the file; static headers (nosniff, CSP, CORP, immutable 1y cache), no dir listing, traversal → 404. Throttle (10/15 min) was hit during testing as expected. Test user deleted, `uploads/` empty.
 - At the user's request set `userRole = admin` for `admin@mail.com` (id 7) by SQL: the local DB had no admin, so the 403 protection of `DELETE /users/me` didn't cover it. `settings` still has 0 rows (`npm run seed` is safe now: it skips the admin and creates settings).
 - Handoff task 3 done: `DELETE /users/me` (password, 403 for admins, hard delete via CASCADE, refresh cookie cleared, `account-deleted.hbs` notice in background, 10 / 15 min). `UsersService` now uses `MailService`. Checked with curl on :3000: empty / missing / wrong password → 400, admin → 403 (nothing deleted), success → 200 + cookie cleared + user and all 4 child rows gone, then old access token → 401 on `me`, refresh 401, login 401, repeat delete 404, no token 401. Test user deleted. Possible later: grace period instead of hard delete (frontend mentioned).
 - Frontend finished both handoffs: email change is integrated (Profile → Email, `/confirm-email-change` with the "Log out of all other devices" checkbox, `/cancel-email-change`), and tokens are removed from the URL on `/reset-password`, `/verify-email` and both email-change pages + global `strict-origin-when-cross-origin` referrer policy. Checked in their code (read-only), contract matches. Our request section removed from `API_HANDOFF.md`; the file has no open tasks now.

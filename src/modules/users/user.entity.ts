@@ -1,5 +1,6 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from "typeorm";
-import { Exclude } from 'class-transformer'
+import { Exclude, Transform } from 'class-transformer'
+import { fileUrl } from '../storage/file-storage'
 
 export enum UserRole {
     ADMIN = 'admin',
@@ -32,6 +33,9 @@ export class User {
     @Column({ nullable: true })
     lastName!: string;
 
+    // Stored as a storage key ('user-pictures/<uuid>.webp'), sent to the client as a full URL.
+    // Full URLs in the DB would break on a domain change or a move to S3 / CDN
+    @Transform(({ value }) => value ? (/^https?:\/\//.test(value) ? value : fileUrl(value)) : null, { toPlainOnly: true })
     @Column({ nullable: true })
     userPicture!: string;
 

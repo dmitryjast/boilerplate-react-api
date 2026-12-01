@@ -25,6 +25,7 @@ async function setup() {
     JWT_SECRET: await question('JWT secret (press Enter to use generated): ') || generatedSecret,
     JWT_EXPIRES_IN: await question('JWT expires in (default: 7d): ') || '7d',
     FRONTEND_URL: await question('Frontend URL (default: http://localhost:5173): ') || 'http://localhost:5173',
+    PUBLIC_URL: await question('Public URL of this API, for links to uploaded files (press Enter for http://localhost:<port>): '),
     SMTP_HOST: await question('SMTP host (e.g. smtp.gmail.com): '),
     SMTP_PORT: await question('SMTP port (default: 587): ') || '587',
     SMTP_USER: await question('SMTP username (email): '),
@@ -33,6 +34,11 @@ async function setup() {
     CONTACT_EMAIL: await question('Contact form recipient email (press Enter to use SMTP from email): '),
     EMAIL_VERIFICATION_METHOD: await question('Email verification method (link/code, default: link): ') || 'link',
     TRUST_PROXY: await question('How many proxies are in front of the API? Used to get the real client IP for rate limiting.\n  0 = none, requests come straight to the API\n  1 = Cloudflare or nginx\n  2 = Cloudflare + nginx\nNumber of proxies (default: 0): ') || '0',
+  }
+
+  // If PUBLIC_URL is empty — use localhost with the server port
+  if (!config.PUBLIC_URL) {
+    config.PUBLIC_URL = `http://localhost:${config.PORT}`
   }
 
   // If SMTP_FROM is empty — use SMTP_USER
