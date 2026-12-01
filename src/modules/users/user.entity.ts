@@ -1,6 +1,7 @@
 import { Entity, PrimaryGeneratedColumn, Column, CreateDateColumn, UpdateDateColumn } from "typeorm";
 import { Exclude, Transform } from 'class-transformer'
 import { fileUrl } from '../storage/file-storage'
+import type { NotificationPrefs } from '../notifications/notification-categories'
 
 export enum UserRole {
     ADMIN = 'admin',
@@ -47,6 +48,11 @@ export class User {
 
     @Column({ nullable: true })
     verifiedAt!: Date;
+
+    // Optional email categories the user opted in to. Missing key = off. Served by /users/me/notifications, not by /auth/me
+    @Exclude()
+    @Column({ type: 'jsonb', default: {} })
+    notificationPrefs!: Partial<NotificationPrefs>;
 
 
 

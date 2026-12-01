@@ -249,13 +249,13 @@ export class AuthService {
 
     private async generateTokens({ userId, email, role }: TokensDto) {
         const accessToken = this.jwtService.sign(
-            { userId, email, role },
+            { userId, email, role, type: 'access' }, // type: JwtStrategy accepts only access tokens
             { expiresIn: '15m' }
         )
 
         // jti makes every refresh token unique: without it two tokens issued in the same second are identical
         const refreshToken = this.jwtService.sign(
-            { userId, jti: crypto.randomUUID() },
+            { userId, jti: crypto.randomUUID(), type: 'refresh' },
             { expiresIn: '30d' }
         )
 

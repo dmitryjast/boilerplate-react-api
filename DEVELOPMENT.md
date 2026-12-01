@@ -63,6 +63,7 @@ src/
     mail/                # MailService + templates/*.hbs
     storage/             # FileStorage (abstract) + LocalFileStorage → uploads/; fileUrl(key) builds public URLs
     contact/             # POST /contact: contact form (ContactDto)
+    notifications/       # optional email prefs (/users/me/notifications), unsubscribe links + one-click, sendOptional()
 test/                    # e2e
 ```
 
@@ -71,11 +72,12 @@ test/                    # e2e
 ## Архитектурные решения
 
 ### Аутентификация
-- **Access token** — JWT на **15 минут**, payload `{ userId, email, role }`. Отдаётся в теле ответа, фронт шлёт его в `Authorization: Bearer <token>`.
-- **Refresh token** — JWT на **30 дней**, payload `{ userId }`. Хранится только в **httpOnly cookie** `refreshToken` (`sameSite: lax`, `secure` при `NODE_ENV=prod`).
+- **Access token** — JWT на **15 минут**, payload `{ userId, email, role, type: 'access' }`. Отдаётся в теле ответа, фронт шлёт его в `Authorization: Bearer <token>`.
+- **Refresh token** — JWT на **30 дней**, payload `{ userId, jti, type: 'refresh' }`. Хранится только в **httpOnly cookie** `refreshToken` (`sameSite: lax`, `secure` при `NODE_ENV=prod`).
 - Каждый логин создаёт запись в `sessions` с **bcrypt-хэшем** refresh-токена, так что у пользователя может быть несколько устройств.
 - `/auth/refresh` делает **ротацию**: ищет сессию, сравнивая токен со всеми сессиями пользователя, удаляет её и выдаёт новую пару токенов.
 - `/auth/logout` ends only this browser's session (found by the refresh cookie via `SessionsService.findByRefreshToken`, bcrypt over the user's sessions) and clears the cookie. `DELETE /auth/sessions` ends all others; if the current session can't be identified it ends all and issues a fresh session + cookie (`AuthService.startFreshSession`, also used by change-password). Expired sessions of the user are deleted on every new session (`saveSession`). No sessions list (decided with the user).
+- Token `type`: `JwtStrategy` accepts only `access`, `RefreshStrategy` only `refresh` (and, until 2026-12-31, legacy refresh tokens without `type`). Without it a 30-day refresh token worked as a Bearer access token (fixed 2026-12-01).
 - Оба токена подписаны одним `JWT_SECRET`. Сроки жизни зашиты в `AuthService.generateTokens`, а `JWT_EXPIRES_IN` из `.env` перекрывается.
 
 ### Роли
@@ -126,6 +128,8 @@ test/                    # e2e
 - Files go through the `FileStorage` abstract class (`storage/`), bound to `LocalFileStorage` in `StorageModule` — swap that one line to move to S3. `LocalFileStorage` writes to `<cwd>/uploads` (gitignored), never overwrites (`wx`) and refuses keys that resolve outside the folder.
 - `users.userPicture` holds the storage **key**, not a URL; `@Transform` on the entity turns it into `fileUrl(key)` = `PUBLIC_URL/uploads/<key>` in responses (values that already start with `http` are passed through).
 - `/uploads` is served by `useStaticAssets` in `main.ts`: public (unguessable names instead of auth, `<img>` can't send a token), no index/dotfiles, headers `nosniff`, `CSP default-src 'none'`, `CORP cross-origin`, `max-age=1y, immutable`. In prod, the `uploads/` folder must be on persistent storage (a Docker volume) and backed up.
+- Email notifications (`notifications/`): transactional emails (verification, password, email change, account deleted…) always go through `MailService`. **Optional** emails (categories in `notification-categories.ts`: `productUpdates`, `tips`) must go through `NotificationsService.sendOptional()`: it checks `users.notificationPrefs` (jsonb, missing key = off, opt-in by GDPR), adds `unsubscribeUrl` to the context and `List-Unsubscribe` / `List-Unsubscribe-Post` headers (RFC 8058), and throws if the template doesn't contain `{{unsubscribeUrl}}`. New category = add to `NOTIFICATION_CATEGORIES` + `UpdateNotificationsDto`.
+- Unsubscribe token: `base64url({u, c}).HMAC-SHA256`, key derived from `JWT_SECRET` + `'unsubscribe-token-v1'` (changing `JWT_SECRET` breaks links in sent emails), no expiry, compared with `timingSafeEqual`. One-click endpoint has `@SkipThrottle()` (mail providers POST from shared IPs).
 - Own account deletion (`UsersService.deleteAccount`) is a hard delete: relies on `ON DELETE CASCADE` of every child table, so any new table with `userId` must have `onDelete: 'CASCADE'` too. Admins can't delete themselves (403).
 - Таблицы: `users`, `sessions`, `email_verifications`, `password_resets`, `email_changes`, `settings`, `contact_messages`. У дочерних таблиц `ON DELETE CASCADE` на `users`.
 - `users.name` и `users.email` имеют тип **`citext`** (расширение Postgres, TypeORM ставит его сам). Значение хранится в исходном регистре (`IvanPetrov`), а сравнение и уникальность работают без учёта регистра. Поэтому `findByEmail` и `findByName` регистронезависимы без изменений в запросах. `name` — уникальный никнейм, настоящее имя хранится в `firstName` и `lastName`.
@@ -160,6 +164,11 @@ test/                    # e2e
 | POST | `/users/me/picture` | JwtGuard | multipart, one file `picture` (JPG/PNG/WebP, ≤2 MB, ≤40 MP) | Updated `User`, `userPicture` = full URL. 400 bad/unsupported/corrupted/too many pixels/no file, 413 over 2 MB. 10 / 15 min |
 | DELETE | `/users/me/picture` | JwtGuard | — | Updated `User` with `userPicture: null`, 200 also when there was none |
 | GET | `/uploads/user-pictures/<uuid>.webp` | — | — | Static file (see «User pictures») |
+| GET | `/users/me/notifications` | JwtGuard | — | `{ productUpdates, tips }` (booleans, default false) |
+| PATCH | `/users/me/notifications` | JwtGuard | any of `{ productUpdates?, tips? }` booleans | full prefs object; non-boolean → 400 |
+| GET | `/notifications/unsubscribe/info?token=` | — | — | `{ category, email: 'j***@domain' }`; 400 invalid |
+| POST | `/notifications/unsubscribe` | — | `{ token }` | `{ category, message }`, idempotent; 400 invalid |
+| POST | `/notifications/unsubscribe/one-click?token=` | — (no throttle) | `List-Unsubscribe=One-Click` (ignored) | `{}`; 400 invalid. RFC 8058, called by mail clients |
 | POST | `/users/me/email` | JwtGuard | `{ newEmail, currentPassword }` | `{ message, pendingEmail }`. 400 wrong password / same email, 409 email taken. 10 / 15 min |
 | DELETE | `/users/me/email` | JwtGuard | — | `{ message }`, 200 even if nothing was pending |
 | POST | `/contact` | — | `{ name(2–100), email, subject(3–150), message(10–2000) }`, all trimmed | `{ message }` right away. Saves to `contact_messages`, then sends `[Contact] <subject>` to `CONTACT_EMAIL` in background (`replyTo` = sender); `sentAt` is set on success, NULL means not sent |

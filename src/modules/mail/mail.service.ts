@@ -123,4 +123,19 @@ export class MailService {
         })
     }
 
+    // Optional (marketing-like) email. Call it only through NotificationsService.sendOptional(),
+    // which checks the user's preference. Adds the unsubscribe link to the context and the one-click headers (RFC 8058)
+    async sendOptionalEmail(mail: { to: string, subject: string, template: string, context: Record<string, unknown>, unsubscribeUrl: string, oneClickUrl: string }): Promise<void> {
+        await this.mailerService.sendMail({
+            to: mail.to,
+            subject: mail.subject,
+            template: mail.template,
+            context: { ...mail.context, unsubscribeUrl: mail.unsubscribeUrl },
+            headers: {
+                'List-Unsubscribe': `<${mail.oneClickUrl}>`,
+                'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+            },
+        })
+    }
+
 }

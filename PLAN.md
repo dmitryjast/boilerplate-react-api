@@ -39,6 +39,7 @@ _Последнее обновление: 2026-12-01_
   - [x] Change password while logged in: `POST /auth/change-password` (handoff task).
   - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
   - [x] `DELETE /users/me` — delete own account (handoff task).
+  - [x] Email notification prefs + unsubscribe (handoff task): `/users/me/notifications`, `/notifications/unsubscribe*`, `NotificationsService.sendOptional()`.
   - [x] User picture: `POST` / `DELETE /users/me/picture` (handoff task).
   - [x] Email change: `POST /users/me/email`, `POST /auth/confirm-email-change`, `DELETE /users/me/email`, `pendingEmail` in `me` (handoff task).
 - [ ] `RegisterDto.name`: add `@MinLength(2)` to match the frontend schema and `PATCH /users/me` (now only `@IsNotEmpty`).
@@ -52,7 +53,8 @@ _Последнее обновление: 2026-12-01_
 - [ ] Email queue (BullMQ + Redis) with retries: requests only enqueue the email and respond at once, a worker sends it and retries on SMTP errors. Then `forgot-password` / `send-verification` stop waiting for SMTP too. Not now, later.
 - [ ] Обновить `.env.example` до полного списка переменных.
 - [ ] Перевести `process.env` на `ConfigService`. Брать сроки токенов из env или удалить `JWT_EXPIRES_IN`.
-- [ ] Отдельный секрет для refresh-токена (`JWT_REFRESH_SECRET`).
+- [ ] Отдельный секрет для refresh-токена (`JWT_REFRESH_SECRET`). The main risk (refresh accepted as access) is fixed with the `type` claim (2026-12-01); a separate secret is still nice to have.
+- [ ] After 2026-12-31: in `RefreshStrategy` stop accepting refresh tokens without `type` (all legacy ones have expired by then).
 - [ ] Миграции TypeORM для прода вместо `synchronize`.
 - [ ] Путь к шаблонам писем через `__dirname`, чтобы прод работал из `dist`.
 - [ ] Вынести `ROLES_KEY` в одно место.
@@ -77,6 +79,9 @@ _Последнее обновление: 2026-12-01_
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
 
 ### 2026-12-01
+- Handoff task 7 done: email notification preferences + unsubscribe. New module `notifications/`: `users.notificationPrefs` jsonb (opt-in, excluded from `/auth/me`), GET/PATCH `/users/me/notifications`, public unsubscribe info / unsubscribe / one-click (RFC 8058, `@SkipThrottle`), HMAC unsubscribe token (own derived key, no expiry), `MailService.sendOptionalEmail` (headers) used only via `NotificationsService.sendOptional()` (checks pref, refuses templates without `{{unsubscribeUrl}}`). Checked: sendOptional with fake deps via ts-node (opted out → not sent; template without link → throws; opted in → headers + URLs), endpoints with curl on :3000 (defaults, partial PATCH, extra field stripped, non-boolean 400, info masked email, tampered / forged / access-token / unknown user → 400, idempotent unsubscribe, one-click as Gmail sends it, 120 one-click requests not throttled, unsubscribe after account deletion → 400). Test user deleted.
+- Security fix found during the task: refresh token worked as a Bearer access token (same `JWT_SECRET`, no type check) — `/auth/me` with a refresh token → 200. Added `type` claim (`access` / `refresh`) checked in both strategies; legacy untyped refresh tokens still accepted for refresh (checked: legacy → 200, refresh as bearer → 401, access in refresh cookie → 401). No forced logout.
+- Frontend made refresh single-flight in `axios.ts` (checked: 3 parallel 401s → 1 refresh) and integrated the reduced sessions scope ("Sign out of other devices" button). Our request section removed from `API_HANDOFF.md`. Refresh-token reuse detection is now possible (only cross-tab races remain).
 - Handoff task 6 (active sessions) done in reduced scope after discussing with the user: no sessions list. `logout` ends only the current session (by cookie), `DELETE /auth/sessions` ends all others (or all + fresh session/cookie if the current one isn't identified), expired sessions of the user are deleted on every new session. Refactored: `SessionsService.findByRefreshToken`, `deleteAllExcept` returns whether it kept one, `deleteExpiredByUserId`; `AuthService.startFreshSession` shared with change-password. Checked with curl on :3000 (expired rows removed on login; logout keeps other devices; logout without cookie changes nothing; end-others keeps the cookie's session, others 401; without cookie → 1 fresh session + Set-Cookie, all old cookies 401; no token 401). Test user deleted.
 - Found: the frontend runs parallel refreshes with the same token (explains two sessions created in the same ms seen earlier) → new backend → frontend request "single refresh call" in `API_HANDOFF.md`. Possible later: refresh-token reuse detection, only after that is fixed.
 - Handoff task 5 done: `POST /auth/change-password` (`JwtGuard`, 10/15 min). Wrong / same password → 400, cancels a pending email change, `password-changed.hbs` notice with a link to `${FRONTEND_URL}/forgot`. `logoutOtherDevices` (default true): delete all sessions + issue a new session and refresh cookie to this device, instead of identifying the current session as the frontend suggested (always works, also kills this device's old refresh token) — explained in the Response. Checked with curl on :3000: validation 400s, no token 401; success → 1 session, new Set-Cookie, old cookie 401, other device 401, new cookie 200, same access token still 200, pending change gone, old password login 401; with `false` → no Set-Cookie, sessions unchanged. Test user deleted.

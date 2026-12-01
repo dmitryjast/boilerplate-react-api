@@ -18,6 +18,11 @@ export class RefreshStrategy extends PassportStrategy(Strategy, 'jwt-refresh') {
     }
 
     async validate(req: Request, payload: any) {
+        // Only refresh tokens. Tokens without `type` were issued before 2026-12-01 and are still accepted
+        // until they expire (30 days); the session hash check in AuthService.refresh applies to them anyway
+        if(payload.type !== undefined && payload.type !== 'refresh') {
+            throw new UnauthorizedException('Invalid token type.')
+        }
         const refreshToken = req?.cookies?.refreshToken
 
         if(!refreshToken) {

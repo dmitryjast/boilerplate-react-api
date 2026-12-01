@@ -14,6 +14,7 @@ import { SessionsModule } from './modules/sessions/sessions.module';
 import { MailModule } from './modules/mail/mail.module';
 import { PasswordResetsModule } from './modules/auth/password-resets/password-resets.module';
 import { ContactModule } from './modules/contact/contact.module';
+import { NotificationsModule } from './modules/notifications/notifications.module';
 
 @Module({
   // Other modules that need for this module
@@ -46,7 +47,8 @@ import { ContactModule } from './modules/contact/contact.module';
     SessionsModule,
     MailModule,
     PasswordResetsModule,
-    ContactModule
+    ContactModule,
+    NotificationsModule
   ],
   // Controllers that process requests
   controllers: [AppController],
