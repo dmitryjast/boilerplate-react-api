@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import * as bcrypt from 'bcrypt';
 import { Session } from './session.entity';
 
 interface CreateSessionDto {
@@ -37,6 +38,25 @@ export class SessionsService {
 
     async deleteById(id: number): Promise<void> { // Delete specific session
         await this.sessionsRepository.delete({ id })
+    }
+
+    // Log out everywhere except the session of this refresh token (if it belongs to the user).
+    // Without a matching token all sessions are deleted
+    async deleteAllExcept(userId: number, refreshToken?: string): Promise<void> {
+        const sessions = await this.findAllByUserId(userId)
+        let keepId: number | null = null
+        if(refreshToken) {
+            for (const session of sessions) {
+                if(await bcrypt.compare(refreshToken, session.refreshToken)) {
+                    keepId = session.id
+                    break
+                }
+            }
+        }
+        const toDelete = sessions.filter(s => s.id !== keepId).map(s => s.id)
+        if(toDelete.length) {
+            await this.sessionsRepository.delete(toDelete)
+        }
     }
 
 }

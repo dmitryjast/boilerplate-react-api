@@ -10,7 +10,7 @@ _Последнее обновление: 2026-12-01_
 
 Готово: регистрация/логин, access + refresh (ротация, сессии в БД), logout, `/auth/me`, роли с `RolesGuard`, сброс пароля по email, верификация email (ссылка или код), отправка писем в фоне, `setup`-скрипт и сиды (admin, settings).
 
-Готово также: `POST /contact`, rate limiting, `PATCH /users/me` (свой профиль).
+Готово также: `POST /contact`, rate limiting, `PATCH /users/me` (свой профиль), смена email с подтверждением по ссылке.
 
 Не начато: admin-CRUD пользователей, смена пароля, API настроек, ограничения для неверифицированных пользователей, миграции.
 
@@ -37,6 +37,8 @@ _Последнее обновление: 2026-12-01_
   - [ ] Optional: honeypot field.
 - [ ] `UsersController`: CRUD для admin, смена пароля. Заполнить пустой `create-user.dto.ts`.
   - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
+  - [x] `DELETE /users/me` — delete own account (handoff task).
+  - [x] Email change: `POST /users/me/email`, `POST /auth/confirm-email-change`, `DELETE /users/me/email`, `pendingEmail` in `me` (handoff task).
 - [ ] `RegisterDto.name`: add `@MinLength(2)` to match the frontend schema and `PATCH /users/me` (now only `@IsNotEmpty`).
 - [ ] `SettingsController`: публичный `GET /settings`, `PATCH /settings` для admin.
 - [ ] Решить, что делать с неверифицированными пользователями: guard или флаг в ответе `me`.
@@ -58,6 +60,7 @@ _Последнее обновление: 2026-12-01_
 - [ ] Swagger (`@nestjs/swagger`).
 - [ ] Docker / docker-compose (api + postgres).
 - [ ] Почистить README от шаблона NestJS.
+- [ ] `admin.seed.ts`: no validation — email format, password min 8, trimming; if the email is already taken `create()` crashes with a raw unique violation; admin is created unverified (`verifiedAt` null).
 
 ## Открытые вопросы
 
@@ -71,6 +74,12 @@ _Последнее обновление: 2026-12-01_
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
 
 ### 2026-12-01
+- At the user's request set `userRole = admin` for `admin@mail.com` (id 7) by SQL: the local DB had no admin, so the 403 protection of `DELETE /users/me` didn't cover it. `settings` still has 0 rows (`npm run seed` is safe now: it skips the admin and creates settings).
+- Handoff task 3 done: `DELETE /users/me` (password, 403 for admins, hard delete via CASCADE, refresh cookie cleared, `account-deleted.hbs` notice in background, 10 / 15 min). `UsersService` now uses `MailService`. Checked with curl on :3000: empty / missing / wrong password → 400, admin → 403 (nothing deleted), success → 200 + cookie cleared + user and all 4 child rows gone, then old access token → 401 on `me`, refresh 401, login 401, repeat delete 404, no token 401. Test user deleted. Possible later: grace period instead of hard delete (frontend mentioned).
+- Frontend finished both handoffs: email change is integrated (Profile → Email, `/confirm-email-change` with the "Log out of all other devices" checkbox, `/cancel-email-change`), and tokens are removed from the URL on `/reset-password`, `/verify-email` and both email-change pages + global `strict-origin-when-cross-origin` referrer policy. Checked in their code (read-only), contract matches. Our request section removed from `API_HANDOFF.md`; the file has no open tasks now.
+- Security review of the email change, after questions from the user. Added: (1) `resetPassword` deletes a pending email change (before, a change requested by someone with a stolen password survived a password reset); (2) "It wasn't me" link in the old-email notice: separate `cancelToken`, `POST /auth/cancel-email-change` deletes the change and all sessions; (3) `logoutOtherDevices` on confirm (default true, the user asked for it to be a choice), keeps the confirming browser's session via `SessionsService.deleteAllExcept()`. The choice is on confirm, not on request: the session id changes on every refresh (≤15 min), so a session remembered at request time would be gone by then. Found and fixed while testing: refresh tokens had only `{ userId, iat }`, so two issued in the same second were identical → added `jti`. All checked with curl on :3000 (reset drops pending; cancel link 400/200/reused 400, sessions → 0; confirm with false keeps all, default keeps only the cookie's session, others get 401 on refresh; without cookie → 0 sessions; non-boolean → 400). Handoff Response updated; new backend → frontend request: remove tokens from the URL after reading.
+- TODO when password change is implemented: it must also call `EmailChangeService.cancel()` and probably end other sessions.
+- Handoff task 2 done: email change. New entity `EmailChange` (`email_changes`, created by `synchronize`) and `EmailChangeService` in `users/email-change/`, exported from `UsersModule` (which now imports `MailModule`). 3 new templates: `email-change-confirm`, `email-change-requested`, `email-changed`. All emails in background. Checked with curl on :3000: wrong password / same email (any case) / bad body → 400, taken email → 409, `pendingEmail` in `me` and `PATCH /users/me`, cancel (twice → 200), expired → `pendingEmail` null + confirm 400, email taken before confirm → 409 and pending dropped, wrong token / unknown user / reused link → 400, success → email + `verifiedAt` changed, login works with the new email and fails with the old one. Confirm was tested by writing a bcrypt hash of a known token to the DB (the real token is only in the email). Emails themselves were not checked in Mailtrap. Test users deleted.
 - New workflow: tasks with the frontend agent go through `API_HANDOFF.md` (statuses requested → in progress → done / needs changes; we never delete sections, the frontend removes them after integrating; frontend code is read-only for us).
 - First handoff task done: `PATCH /users/me` (`JwtGuard`). `UpdateUserDto`: `name` trimmed, min 2, `null` rejected (`@ValidateIf` instead of `@IsOptional`, column is NOT NULL); `firstName`/`lastName` trimmed, max 50, empty → `null`. `UsersService.updateProfile()`: 409 if the name belongs to another user (own name in another case is fine), 23505 caught for races, returns the updated user. Checked with curl on :3000 (trim, clearing, 409, case change of own name, 400s, extra fields stripped, `{}`). Test users deleted.
 - Noticed: `RegisterDto.name` has no min 2, while the frontend requires it — added to TODO.

@@ -7,6 +7,7 @@ import { SessionsService } from '../sessions/sessions.service';
 import { PasswordResetsService } from './password-resets/password-resets.service';
 import { MailService } from '../mail/mail.service';
 import { EmailVerificationService } from './email-verification/email-verification.service';
+import { EmailChangeService } from '../users/email-change/email-change.service';
 import { UserRole } from '../users/user.entity';
 import { Session as SessionEntity } from '../sessions/session.entity';
 
@@ -14,6 +15,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 
 import * as bcrypt from 'bcrypt';
+import * as crypto from 'crypto';
 
 // Internal types
 
@@ -38,6 +40,7 @@ export class AuthService {
         private passwordResetsService: PasswordResetsService,
         private mailService: MailService,
         private emailVerificationService: EmailVerificationService,
+        private emailChangeService: EmailChangeService,
     ) {}
 
     // Main Methods
@@ -162,6 +165,9 @@ export class AuthService {
         // Log out from all devices — old refresh tokens must stop working
         await this.sessionsService.deleteByUserId(userId)
 
+        // Drop a pending email change: it may have been requested by someone who knew the old password
+        await this.emailChangeService.cancel(userId)
+
         return { message: 'Password successfully reset.' }
     }
 
@@ -234,8 +240,9 @@ export class AuthService {
             { expiresIn: '15m' }
         )
 
+        // jti makes every refresh token unique: without it two tokens issued in the same second are identical
         const refreshToken = this.jwtService.sign(
-            { userId },
+            { userId, jti: crypto.randomUUID() },
             { expiresIn: '30d' }
         )
 

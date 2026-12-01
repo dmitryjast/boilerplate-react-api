@@ -57,7 +57,7 @@ src/
       decorators/        # @Roles(...)
       email-verification/  # сущность + сервис токенов/кодов верификации
       password-resets/     # сущность + сервис токенов сброса пароля
-    users/               # User entity, UsersService, PATCH /users/me (UpdateUserDto)
+    users/               # User entity, UsersService, /users/me routes; email-change/ (EmailChange entity + EmailChangeService)
     sessions/            # сущность Session (хэши refresh-токенов), SessionsService
     settings/            # сущность Settings, SettingsService (контроллер пока пустой)
     mail/                # MailService + templates/*.hbs
@@ -90,12 +90,15 @@ test/                    # e2e
 - Способ верификации задаётся в `EMAIL_VERIFICATION_METHOD`: `link` (по умолчанию) или `code`.
   - `link`: 32-байтный hex-токен, ссылка `FRONTEND_URL/verify-email?token=…&userId=…`.
   - `code`: 6 hex-символов в верхнем регистре.
+- Refresh tokens contain a random `jti` (otherwise two tokens issued to one user in the same second are identical and sessions can't be told apart).
 - Сброс пароля: токен, ссылка `FRONTEND_URL/reset-password?token=…&userId=…`. После успешного сброса удаляются **все сессии** пользователя: старые refresh-токены перестают работать, и нужно войти заново.
 - Все токены и коды хранятся **в виде bcrypt-хэшей**, живут **1 час**, на пользователя одна активная запись (старая удаляется при создании новой).
 - SMTP timeouts (`mail.module.ts`): connect 3s, greeting 10s, idle 30s. nodemailer tries each IP of `SMTP_HOST` with the full connect timeout, so the worst case is about (number of IPs × 3s) — ~28s on Mailtrap.
 - Письмо о верификации при регистрации отправляется в фоне, ответ его не ждёт (ошибка только логируется). `forgot-password` письмо ждёт.
 - `forgot-password` всегда отвечает одинаково, чтобы по ответу нельзя было узнать, существует ли email.
 - Верификация ставит `users.verifiedAt`. Доступ для неверифицированных пока **не ограничен**.
+- Email change (`EmailChangeService`, table `email_changes`): `POST /users/me/email` checks the current password and saves a pending change (one per user, `userId` unique; a new request replaces the old one). The link `FRONTEND_URL/confirm-email-change?token=…&userId=…` goes to the **new** address, a notice without the link to the **old** one. `POST /auth/confirm-email-change` sets `email` + `verifiedAt`, deletes the pending row and notifies the old address. All emails are sent in background. The email stays unchanged until confirmed. Confirm takes `logoutOtherDevices` (default `true`): ends all other sessions, keeping the confirming browser's session if its refresh cookie matches (`SessionsService.deleteAllExcept`). The notice to the old address has an "It wasn't me" link with a separate `cancelToken` → `POST /auth/cancel-email-change` deletes the pending change and **all** sessions. `reset-password` also deletes a pending email change. Errors are 400, never 401 (the frontend treats 401 as an expired session). Sessions are kept; the `email` claim in an old access token is stale for ≤15 min, but nothing reads it.
+- `/auth/me` and `PATCH /users/me` add `pendingEmail` (not expired pending change or `null`) via `EmailChangeService.withPendingEmail()`, which uses `Object.assign` to keep the `User` instance so `@Exclude()` on `password` still works.
 
 ### Сериализация и валидация
 - `ClassSerializerInterceptor` глобально применяет `@Exclude()`, поэтому `User.password` не попадает в ответы, если возвращать сущность.
@@ -117,7 +120,8 @@ test/                    # e2e
 ### База данных
 - `synchronize: true` везде, кроме `NODE_ENV=prod`. Схема берётся из сущностей, миграций нет.
 - Сущности подхватываются по маске `**/*.entity{.ts,.js}`.
-- Таблицы: `users`, `sessions`, `email_verifications`, `password_resets`, `settings`. У дочерних таблиц `ON DELETE CASCADE` на `users`.
+- Own account deletion (`UsersService.deleteAccount`) is a hard delete: relies on `ON DELETE CASCADE` of every child table, so any new table with `userId` must have `onDelete: 'CASCADE'` too. Admins can't delete themselves (403).
+- Таблицы: `users`, `sessions`, `email_verifications`, `password_resets`, `email_changes`, `settings`, `contact_messages`. У дочерних таблиц `ON DELETE CASCADE` на `users`.
 - `users.name` и `users.email` имеют тип **`citext`** (расширение Postgres, TypeORM ставит его сам). Значение хранится в исходном регистре (`IvanPetrov`), а сравнение и уникальность работают без учёта регистра. Поэтому `findByEmail` и `findByName` регистронезависимы без изменений в запросах. `name` — уникальный никнейм, настоящее имя хранится в `firstName` и `lastName`.
 - ⚠️ **Тип колонки не менять через `synchronize`**: TypeORM удаляет колонку и создаёт её заново, и данные теряются. Тип меняется вручную через `ALTER TABLE … ALTER COLUMN … TYPE …`, после чего правится сущность. Для новой базы ничего делать не нужно, `synchronize` сразу создаст `citext`. Для существующей базы (и для прода, где `synchronize` выключен):
   ```sql
@@ -136,15 +140,20 @@ test/                    # e2e
 | POST | `/auth/login` | — | `{ email, password }` | `{ accessToken }` + cookie |
 | POST | `/auth/refresh` | RefreshGuard (cookie) | — | `{ accessToken }` + новый cookie |
 | POST | `/auth/logout` | JwtGuard | — | `{ message }`, cookie очищается |
-| GET | `/auth/me` | JwtGuard | — | `User` без пароля |
+| GET | `/auth/me` | JwtGuard | — | `User` без пароля + `pendingEmail` (string or null) |
 | POST | `/auth/forgot-password` | — | `{ email }` | `{ message }` |
 | POST | `/auth/reset-password` | — | `{ userId, token, newPassword }` | `{ message }` |
 | POST | `/auth/send-verification` | JwtGuard | — | `{ message }` |
 | POST | `/auth/verify-email` | — | `{ userId, tokenOrCode }` | `{ message }` |
+| POST | `/auth/confirm-email-change` | — | `{ userId, token, logoutOtherDevices?(default true) }` | `{ message: 'Email changed.' }`. 400 invalid/expired/none, 409 email taken meanwhile (pending change is dropped). 10 / 15 min |
+| POST | `/auth/cancel-email-change` | — | `{ userId, token }` (cancel token from the old-email notice) | `{ message }`; deletes the pending change and all sessions. 400 invalid/used. 10 / 15 min |
 | PATCH | `/users/me` | JwtGuard | `{ name?(min 2), firstName?(max 50), lastName?(max 50) }`, all trimmed; only sent fields change, `""` in first/last name → `null`; `name: null` → 400; other fields stripped | Updated `User` (same as `/auth/me`). 409 if `name` is taken by another user (case-insensitive) |
+| DELETE | `/users/me` | JwtGuard | `{ currentPassword }` | `{ message: 'Account deleted.' }`, refresh cookie cleared, notice email in background. Hard delete, children go by CASCADE. 400 wrong password, 403 admin. 10 / 15 min |
+| POST | `/users/me/email` | JwtGuard | `{ newEmail, currentPassword }` | `{ message, pendingEmail }`. 400 wrong password / same email, 409 email taken. 10 / 15 min |
+| DELETE | `/users/me/email` | JwtGuard | — | `{ message }`, 200 even if nothing was pending |
 | POST | `/contact` | — | `{ name(2–100), email, subject(3–150), message(10–2000) }`, all trimmed | `{ message }` right away. Saves to `contact_messages`, then sends `[Contact] <subject>` to `CONTACT_EMAIL` in background (`replyTo` = sender); `sentAt` is set on success, NULL means not sent |
 
-Controller `/settings` is declared but has no routes yet. `/users` has only `PATCH /users/me`.
+Controller `/settings` is declared but has no routes yet. `/users` has only the `/users/me` routes.
 
 ## Переменные окружения
 

@@ -58,4 +58,56 @@ export class MailService {
         })
     }
 
+    // Email change: link to the NEW address
+    async sendEmailChangeConfirmation(email: string, name: string, confirmUrl: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Confirm Your New Email',
+            template: 'email-change-confirm',
+            context: {
+                name,
+                confirmUrl,
+            }
+        })
+    }
+
+    // Email change: notice to the OLD address when a change is requested (cancel link only, never the confirm link)
+    async sendEmailChangeRequested(email: string, name: string, newEmail: string, cancelUrl: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Email Change Requested',
+            template: 'email-change-requested',
+            context: {
+                name,
+                newEmail,
+                cancelUrl,
+            }
+        })
+    }
+
+    // Email change: notice to the OLD address after the change is confirmed
+    async sendEmailChanged(email: string, name: string, newEmail: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Your Email Was Changed',
+            template: 'email-changed',
+            context: {
+                name,
+                newEmail,
+            }
+        })
+    }
+
+    // Notice after the user deleted their own account (no links)
+    async sendAccountDeleted(email: string, name: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Your Account Was Deleted',
+            template: 'account-deleted',
+            context: {
+                name,
+            }
+        })
+    }
+
 }

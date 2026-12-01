@@ -1,11 +1,14 @@
-import { Controller, Post, Get, Body, Res, HttpCode, UseGuards, Request } from '@nestjs/common';
-import { Response } from 'express';
+import { Controller, Post, Get, Body, Res, Req, HttpCode, UseGuards, Request } from '@nestjs/common';
+import { Response, Request as ExpressRequest } from 'express';
 import { AuthService } from './auth.service';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { VerifyEmailDto } from './dto/verify-email.dto';
+import { ConfirmEmailChangeDto } from './dto/confirm-email-change.dto';
+import { CancelEmailChangeDto } from './dto/cancel-email-change.dto';
+import { EmailChangeService } from '../users/email-change/email-change.service';
 import { ConfigService } from '@nestjs/config';
 import { JwtGuard } from './guards/jwt.guard';
 import { RefreshGuard } from './guards/refresh.guard';
@@ -16,6 +19,7 @@ export class AuthController {
 
     constructor(
         private authService: AuthService,
+        private emailChangeService: EmailChangeService,
         private configService: ConfigService
     ) {}
 
@@ -76,6 +80,24 @@ export class AuthController {
         return await this.authService.verifyEmail(dto.userId, dto.tokenOrCode)
     }
 
+    // Public: the link from the email may be opened on another device, logged in or not
+    @Post('confirm-email-change')
+    @Throttle({ default: { limit: 10, ttl: minutes(15) } })
+    @HttpCode(200)
+    async confirmEmailChange(@Body() dto: ConfirmEmailChangeDto, @Req() req: ExpressRequest) {
+        // Refresh cookie is present when the confirming browser is logged in: that session is kept
+        const currentRefreshToken: string | undefined = req.cookies?.refreshToken
+        return await this.emailChangeService.confirm(dto.userId, dto.token, dto.logoutOtherDevices ?? true, currentRefreshToken)
+    }
+
+    // Public: "It wasn't me" link from the old email. Cancels the change and logs out on all devices
+    @Post('cancel-email-change')
+    @Throttle({ default: { limit: 10, ttl: minutes(15) } })
+    @HttpCode(200)
+    async cancelEmailChange(@Body() dto: CancelEmailChangeDto) {
+        return await this.emailChangeService.cancelByLink(dto.userId, dto.token)
+    }
+
     @Post('refresh')
     @HttpCode(200)
     @UseGuards(RefreshGuard)
@@ -91,7 +113,8 @@ export class AuthController {
     @Get('me')
     @UseGuards(JwtGuard)
     async me(@Request() req) {
-        return await this.authService.me(req.user.userId)
+        const user = await this.authService.me(req.user.userId)
+        return await this.emailChangeService.withPendingEmail(user)
     }
 
     // Other methods

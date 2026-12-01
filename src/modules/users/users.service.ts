@@ -1,9 +1,10 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { QueryFailedError, Repository } from 'typeorm'; // Class for methods for interrraction with DB find, save, delete
 import { User, UserRole } from './user.entity';
 import * as bcrypt from 'bcrypt';
 import { UpdateUserDto } from './dto/update-user.dto';
+import { MailService } from '../mail/mail.service';
 
 // Data Transfer Object
 
@@ -20,6 +21,7 @@ export class UsersService {
     constructor(
         @InjectRepository(User)
         private usersRepository: Repository<User>,
+        private mailService: MailService,
     ) {}
 
     async create(dto: CreateUserDto): Promise<User> {
@@ -89,6 +91,30 @@ export class UsersService {
         }
 
         return (await this.findOne(userId))!
+    }
+
+    // Delete own account (hard delete). Sessions, tokens and a pending email change go with it (ON DELETE CASCADE)
+    async deleteAccount(userId: number, currentPassword: string): Promise<void> {
+        const user = await this.findOne(userId)
+        if(!user) {
+            throw new NotFoundException('User not found.')
+        }
+
+        // 400, not 401: the frontend treats 401 as an expired session
+        if(!(await bcrypt.compare(currentPassword, user.password))) {
+            throw new BadRequestException('Current password is incorrect.')
+        }
+
+        if(user.userRole === UserRole.ADMIN) {
+            throw new ForbiddenException("Admin accounts can't be deleted.")
+        }
+
+        await this.usersRepository.delete(userId)
+
+        // Notice without links, sent without waiting for SMTP
+        this.mailService.sendAccountDeleted(user.email, user.name).catch(err =>
+            console.error('Failed to send account deleted notice:', err)
+        )
     }
 
     async verify(userId: number): Promise<void> {
