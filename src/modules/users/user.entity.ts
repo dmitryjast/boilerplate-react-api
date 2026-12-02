@@ -3,10 +3,10 @@ import { Exclude, Transform } from 'class-transformer'
 import { fileUrl } from '../storage/file-storage'
 import type { NotificationPrefs } from '../notifications/notification-categories'
 
+// Platform roles. What each role may do is in auth/permissions/permissions.ts
 export enum UserRole {
     ADMIN = 'admin',
-    EDITOR = 'editor',
-    MANAGER = 'manager',
+    MODERATOR = 'moderator',
     USER = 'user',
 }
 

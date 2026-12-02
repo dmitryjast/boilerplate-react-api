@@ -52,9 +52,9 @@ src/
     auth/
       auth.controller.ts / auth.service.ts   # все auth-роуты и логика
       dto/                                   # LoginDto, RegisterDto
-      guards/            # JwtGuard ('jwt'), RefreshGuard ('jwt-refresh'), RolesGuard
-      strategies/        # JwtStrategy (Bearer), RefreshStrategy (cookie refreshToken)
-      decorators/        # @Roles(...)
+      guards/            # JwtGuard ('jwt'), RefreshGuard ('jwt-refresh')
+      strategies/        # JwtStrategy (Bearer, loads the user from the DB), RefreshStrategy (cookie refreshToken)
+      permissions/       # ROLE_PERMISSIONS map, @RequirePermissions(...), PermissionsGuard
       email-verification/  # сущность + сервис токенов/кодов верификации
       password-resets/     # сущность + сервис токенов сброса пароля
     users/               # User entity, UsersService, /users/me routes; email-change/ (EmailChange entity + EmailChangeService)
@@ -72,7 +72,7 @@ test/                    # e2e
 ## Архитектурные решения
 
 ### Аутентификация
-- **Access token** — JWT на **15 минут**, payload `{ userId, email, role, type: 'access' }`. Отдаётся в теле ответа, фронт шлёт его в `Authorization: Bearer <token>`.
+- **Access token** — JWT на **15 минут**, payload `{ userId, type: 'access' }` (tokens issued before 2026-12-02 also carry `email` / `role`, ignored). `JwtStrategy` loads the user by id on every request and sets `req.user = { userId, email, role }` (`AuthUser`) from the DB: a role change or a deleted account applies on the next request (deleted → 401). Отдаётся в теле ответа, фронт шлёт его в `Authorization: Bearer <token>`.
 - **Refresh token** — JWT на **30 дней**, payload `{ userId, jti, type: 'refresh' }`. Хранится только в **httpOnly cookie** `refreshToken` (`sameSite: lax`, `secure` при `NODE_ENV=prod`).
 - Каждый логин создаёт запись в `sessions` с **bcrypt-хэшем** refresh-токена, так что у пользователя может быть несколько устройств.
 - `/auth/refresh` делает **ротацию**: ищет сессию, сравнивая токен со всеми сессиями пользователя, удаляет её и выдаёт новую пару токенов.
@@ -80,14 +80,17 @@ test/                    # e2e
 - Token `type`: `JwtStrategy` accepts only `access`, `RefreshStrategy` only `refresh` (and, until 2026-12-31, legacy refresh tokens without `type`). Without it a 30-day refresh token worked as a Bearer access token (fixed 2026-12-01).
 - Оба токена подписаны одним `JWT_SECRET`. Сроки жизни зашиты в `AuthService.generateTokens`, а `JWT_EXPIRES_IN` из `.env` перекрывается.
 
-### Роли
-- `UserRole`: `admin`, `editor`, `manager`, `user` (по умолчанию `user`).
-- Как защитить роут:
+### Roles and permissions
+- Platform roles (`UserRole`): `admin`, `moderator`, `user` (default `user`). Team / workspace roles are a separate future feature, not global roles.
+- Code checks **permissions**, never role names. The only place that maps roles to permissions is `ROLE_PERMISSIONS` in `auth/permissions/permissions.ts`; a new role or permission is added there (plus the `Permission` union type). Names are `resource.action`: `users.read`, `users.update`, `users.role`, `users.delete`, `users.support` (help actions: resend verification, sign out everywhere, etc.).
+- Protecting a route (handler or whole controller), used instead of `@UseGuards(JwtGuard)`:
   ```ts
-  @UseGuards(JwtGuard, RolesGuard)
-  @Roles(UserRole.ADMIN)
+  @RequirePermissions('users.read')
   ```
-- `RolesGuard` берёт `req.user.role` из access-токена, поэтому новая роль начинает действовать только после refresh.
+  It applies `JwtGuard` + `PermissionsGuard`: 401 without a valid token, 403 `"You don't have permission to do this."` unless the role has **every** listed permission.
+- The role is read from the DB on each request (see «Аутентификация»), so promotion / demotion applies at once.
+- `GET /auth/me` returns `permissions: string[]` for the frontend's menus and buttons; the API re-checks on every request.
+- Safety rules live in `UsersService.changeRole(actorId, targetId, role)`: no changing your own role (403), the last admin can't be demoted (403). `assertAnotherAdminExists()` locks the admin rows (`SELECT … FOR UPDATE`) inside the transaction, so two concurrent demotions can't leave zero admins; reuse it for deleting another admin. Admins still can't delete their own account (`DELETE /users/me` → 403).
 
 ### Email-верификация и сброс пароля
 - Способ верификации задаётся в `EMAIL_VERIFICATION_METHOD`: `link` (по умолчанию) или `code`.
@@ -151,7 +154,7 @@ test/                    # e2e
 | POST | `/auth/refresh` | RefreshGuard (cookie) | — | `{ accessToken }` + новый cookie |
 | POST | `/auth/logout` | JwtGuard | — (refresh cookie) | `{ message }`, ends only this browser's session, cookie cleared |
 | DELETE | `/auth/sessions` | JwtGuard | — (refresh cookie) | `{ message: 'Other sessions ended.' }`; new cookie if the current session couldn't be identified. 10 / 15 min |
-| GET | `/auth/me` | JwtGuard | — | `User` без пароля + `pendingEmail` (string or null) |
+| GET | `/auth/me` | JwtGuard | — | `User` без пароля + `pendingEmail` (string or null) + `permissions` (string[], from the role) |
 | POST | `/auth/forgot-password` | — | `{ email }` | `{ message }` |
 | POST | `/auth/reset-password` | — | `{ userId, token, newPassword }` | `{ message }` |
 | POST | `/auth/send-verification` | JwtGuard | — | `{ message }` |
@@ -204,9 +207,8 @@ Controller `/settings` is declared but has no routes yet. `/users` has only the 
 - **Шаблоны писем** читаются из `process.cwd()/src/modules/mail/templates`, а не из `dist`. Поэтому прод нужно запускать из корня проекта, где есть `src/`. Nest при этом копирует `.hbs` в `dist` (`nest-cli.json` → `assets`).
 - В `AuthService` и `MailService` часть env читается через `process.env`, а не через `ConfigService`.
 - `register` возвращает 409, если имя или email заняты. Если два запроса пришли одновременно, ошибка уникальности из Postgres (`23505`) тоже превращается в 409.
-- Юнит-тесты (`*.spec.ts`) — заготовки Nest без моков, и 8 из 11 падают с «Nest can't resolve dependencies». На них пока нельзя опираться.
+- Юнит-тесты (`*.spec.ts`) — заготовки Nest без моков, и 9 из них падают с «Nest can't resolve dependencies». На них пока нельзя опираться. Real tests: `permissions.guard.spec.ts`, `users.service.change-role.spec.ts`.
 - Код проекта не отформатирован Prettier: `eslint` выдаёт сотни ошибок `prettier/prettier` в старых файлах.
-- `ROLES_KEY` объявлен дважды: в `roles.decorator.ts` и `roles.guard.ts`. Значения должны совпадать.
 - Сиды идемпотентны: `admin.seed` и `settings.seed` пропускают создание, если запись уже есть. Новые сиды писать так же.
 - `setup.js` перезаписывает `.env` целиком.
 - `.env.example` устарел: в нём нет `NODE_ENV`, `SMTP_*` и `EMAIL_VERIFICATION_METHOD`. Актуальный список — таблица выше.

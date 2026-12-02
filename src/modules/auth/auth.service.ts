@@ -8,7 +8,6 @@ import { PasswordResetsService } from './password-resets/password-resets.service
 import { MailService } from '../mail/mail.service';
 import { EmailVerificationService } from './email-verification/email-verification.service';
 import { EmailChangeService } from '../users/email-change/email-change.service';
-import { UserRole } from '../users/user.entity';
 import { Session as SessionEntity } from '../sessions/session.entity';
 
 import { RegisterDto } from './dto/register.dto';
@@ -18,12 +17,6 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 
 // Internal types
-
-interface TokensDto {
-    userId: number;
-    email: string;
-    role: UserRole;
-}
 
 interface SessionDto {
     userId: number;
@@ -70,7 +63,7 @@ export class AuthService {
         }
 
         // Generating tokens
-        const { accessToken, refreshToken } = await this.generateTokens({ userId: user.id, email: user.email, role: user.userRole })
+        const { accessToken, refreshToken } = await this.generateTokens(user.id)
 
         // Saving session
         await this.saveSession({ userId: user.id, refreshToken })
@@ -99,7 +92,7 @@ export class AuthService {
         }
 
         // Generating tokens
-        const { accessToken, refreshToken } = await this.generateTokens({ userId: user.id, email: user.email, role: user.userRole })
+        const { accessToken, refreshToken } = await this.generateTokens(user.id)
 
         // Saving session
         await this.saveSession({ userId: user.id, refreshToken })
@@ -247,9 +240,11 @@ export class AuthService {
 
     // Other methods
 
-    private async generateTokens({ userId, email, role }: TokensDto) {
+    // Access token carries only the user id: role and email are read from the DB on every request (JwtStrategy),
+    // so a role change or account deletion applies immediately, not when the token expires
+    private async generateTokens(userId: number) {
         const accessToken = this.jwtService.sign(
-            { userId, email, role, type: 'access' }, // type: JwtStrategy accepts only access tokens
+            { userId, type: 'access' }, // type: JwtStrategy accepts only access tokens
             { expiresIn: '15m' }
         )
 
@@ -342,11 +337,7 @@ export class AuthService {
         await this.sessionsService.deleteById(currentSession.id)
 
         // Generate new tokens
-        const { accessToken, refreshToken: newRefreshToken } = await this.generateTokens({
-            userId: user.id,
-            email: user.email,
-            role: user.userRole
-        })
+        const { accessToken, refreshToken: newRefreshToken } = await this.generateTokens(user.id)
 
         // Save new session
         await this.saveSession({ userId: user.id, refreshToken: newRefreshToken })
@@ -360,7 +351,7 @@ export class AuthService {
         if(!user) {
             throw new UnauthorizedException('User not found.')
         }
-        const { refreshToken } = await this.generateTokens({ userId: user.id, email: user.email, role: user.userRole })
+        const { refreshToken } = await this.generateTokens(user.id)
         await this.saveSession({ userId: user.id, refreshToken })
         return refreshToken
     }

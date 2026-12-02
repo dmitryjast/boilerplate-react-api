@@ -14,6 +14,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtGuard } from './guards/jwt.guard';
 import { RefreshGuard } from './guards/refresh.guard';
 import { Throttle, minutes, hours } from '@nestjs/throttler';
+import { permissionsOf } from './permissions/permissions';
 
 @Controller('auth')
 export class AuthController {
@@ -148,7 +149,10 @@ export class AuthController {
     @UseGuards(JwtGuard)
     async me(@Request() req) {
         const user = await this.authService.me(req.user.userId)
-        return await this.emailChangeService.withPendingEmail(user)
+        // permissions: what the frontend may show (menu items, buttons). The API checks them again on every request
+        return Object.assign(await this.emailChangeService.withPendingEmail(user), {
+            permissions: permissionsOf(user.userRole),
+        })
     }
 
     // Other methods

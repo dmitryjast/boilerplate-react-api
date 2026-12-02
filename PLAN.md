@@ -4,11 +4,11 @@
 
 Tasks with the frontend (`../boilerplate-react`, separate agent) go through [API_HANDOFF.md](./API_HANDOFF.md): check it at the start of each session.
 
-_Последнее обновление: 2026-12-01_
+_Последнее обновление: 2026-12-02_
 
 ## Текущее состояние
 
-Готово: регистрация/логин, access + refresh (ротация, сессии в БД), logout, `/auth/me`, роли с `RolesGuard`, сброс пароля по email, верификация email (ссылка или код), отправка писем в фоне, `setup`-скрипт и сиды (admin, settings).
+Готово: регистрация/логин, access + refresh (ротация, сессии в БД), logout, `/auth/me`, роли и права (`ROLE_PERMISSIONS`, `@RequirePermissions`, роль из БД на каждом запросе), сброс пароля по email, верификация email (ссылка или код), отправка писем в фоне, `setup`-скрипт и сиды (admin, settings).
 
 Готово также: `POST /contact`, rate limiting, `PATCH /users/me` (свой профиль), смена email с подтверждением по ссылке.
 
@@ -57,8 +57,7 @@ _Последнее обновление: 2026-12-01_
 - [ ] After 2026-12-31: in `RefreshStrategy` stop accepting refresh tokens without `type` (all legacy ones have expired by then).
 - [ ] Миграции TypeORM для прода вместо `synchronize`.
 - [ ] Путь к шаблонам писем через `__dirname`, чтобы прод работал из `dist`.
-- [ ] Вынести `ROLES_KEY` в одно место.
-- [ ] Решить, держать ли `*.spec.ts` в git. Починить заготовки спеков (8 из 11 падают без моков). Написать тесты на auth-флоу (e2e).
+- [ ] Решить, держать ли `*.spec.ts` в git. Починить заготовки спеков (9 падают без моков; note: `*.spec.ts` are gitignored, so the new guard / changeRole specs stay local too). Написать тесты на auth-флоу (e2e).
 - [ ] Прогнать `npm run format` по всему проекту (отдельным коммитом).
 - [ ] Миграция для прода: `CREATE EXTENSION citext` и перевод `users.name` и `users.email` в `citext` (см. DEVELOPMENT.md → «База данных»).
 - [ ] Swagger (`@nestjs/swagger`).
@@ -77,6 +76,10 @@ _Последнее обновление: 2026-12-01_
 ## Лог сессий
 
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
+
+### 2026-12-02
+- Handoff task "Roles and permissions" done. `UserRole` = `admin` | `moderator` | `user` (`editor` / `manager` removed; the DB had no such rows, `synchronize` rebuilt the enum). `auth/permissions/`: `Permission` union + `ROLE_PERMISSIONS` + `permissionsOf()` / `hasPermissions()`, `@RequirePermissions(...)` (= `JwtGuard` + `PermissionsGuard`, 403 with a message). Removed the unused `@Roles` / `RolesGuard` (and the duplicated `ROLES_KEY`). Fresh role: access token is now `{ userId, type }`, `JwtStrategy` loads the user by id on each request (one PK query) → role changes and account deletion apply immediately. `/auth/me` returns `permissions`. `UsersService.changeRole()` with the safety rules (not own role, not the last admin; admin rows locked `FOR UPDATE` in a transaction) — the endpoint comes with the admin Users task. Kept 403 for an admin deleting their own account (the frontend already shows this). Checked with curl on :3000: test user → `user []`, SQL role change → `/auth/me` with the same token shows `moderator` / `admin` with their permissions, refresh as Bearer 401, deleted user's token 401. Unit tests: guard (4) and changeRole (5) pass. Test user deleted, admin id 7 untouched.
+- Mistake to avoid: I ran `git stash` / `stash pop` to compare lint output while the user's watch server was running — it reloaded twice on the reverted code. Nothing broke (enum stayed `{admin,moderator,user}`), but don't touch the working tree that way.
 
 ### 2026-12-01
 - Handoff task 7 done: email notification preferences + unsubscribe. New module `notifications/`: `users.notificationPrefs` jsonb (opt-in, excluded from `/auth/me`), GET/PATCH `/users/me/notifications`, public unsubscribe info / unsubscribe / one-click (RFC 8058, `@SkipThrottle`), HMAC unsubscribe token (own derived key, no expiry), `MailService.sendOptionalEmail` (headers) used only via `NotificationsService.sendOptional()` (checks pref, refuses templates without `{{unsubscribeUrl}}`). Checked: sendOptional with fake deps via ts-node (opted out → not sent; template without link → throws; opted in → headers + URLs), endpoints with curl on :3000 (defaults, partial PATCH, extra field stripped, non-boolean 400, info masked email, tampered / forged / access-token / unknown user → 400, idempotent unsubscribe, one-click as Gmail sends it, 120 one-click requests not throttled, unsubscribe after account deletion → 400). Test user deleted.

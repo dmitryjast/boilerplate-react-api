@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { QueryFailedError, Repository } from 'typeorm'; // Class for methods for interrraction with DB find, save, delete
+import { EntityManager, QueryFailedError, Repository } from 'typeorm'; // Class for methods for interrraction with DB find, save, delete
 import { User, UserRole } from './user.entity';
 import * as bcrypt from 'bcrypt';
 import { UpdateUserDto } from './dto/update-user.dto';
@@ -118,6 +118,41 @@ export class UsersService {
         )
 
         return user.userPicture ?? null
+    }
+
+    // Role change by an admin. The endpoint (with its permission check) is added by the admin users task
+    async changeRole(actorId: number, targetId: number, role: UserRole): Promise<User> {
+        if(actorId === targetId) {
+            throw new ForbiddenException("You can't change your own role.")
+        }
+
+        return await this.usersRepository.manager.transaction(async manager => {
+            const target = await manager.findOne(User, { where: { id: targetId } })
+            if(!target) {
+                throw new NotFoundException('User not found.')
+            }
+            if(target.userRole === role) {
+                return target
+            }
+            if(target.userRole === UserRole.ADMIN) {
+                await this.assertAnotherAdminExists(manager, targetId)
+            }
+            await manager.update(User, targetId, { userRole: role })
+            return await manager.findOneOrFail(User, { where: { id: targetId } })
+        })
+    }
+
+    // Call inside a transaction before demoting or deleting an admin. Locks the admin rows, so two such
+    // requests running at the same time can't both pass and leave no admin
+    private async assertAnotherAdminExists(manager: EntityManager, adminId: number): Promise<void> {
+        const admins = await manager.find(User, {
+            select: { id: true },
+            where: { userRole: UserRole.ADMIN },
+            lock: { mode: 'pessimistic_write' },
+        })
+        if(!admins.some(admin => admin.id !== adminId)) {
+            throw new ForbiddenException("The last admin can't be demoted or deleted.")
+        }
     }
 
     async verify(userId: number): Promise<void> {
