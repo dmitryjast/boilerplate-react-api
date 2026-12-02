@@ -82,7 +82,7 @@ test/                    # e2e
 
 ### Roles and permissions
 - Platform roles (`UserRole`): `admin`, `moderator`, `user` (default `user`). Team / workspace roles are a separate future feature, not global roles.
-- Code checks **permissions**, never role names. The only place that maps roles to permissions is `ROLE_PERMISSIONS` in `auth/permissions/permissions.ts`; a new role or permission is added there (plus the `Permission` union type). Names are `resource.action`: `users.read`, `users.update`, `users.role`, `users.delete`, `users.support` (help actions: resend verification, sign out everywhere, etc.).
+- Code checks **permissions**, never role names. The only place that maps roles to permissions is `ROLE_PERMISSIONS` in `auth/permissions/permissions.ts`; a new role or permission is added there (plus the `Permission` union type). Names are `resource.action`: `users.read`, `users.update`, `users.role`, `users.delete`, `users.support` (help actions: resend verification, sign out everywhere, etc.). All `users.*` are admin only; `moderator` has no permissions yet (it gets its own when there is something to moderate).
 - Protecting a route (handler or whole controller), used instead of `@UseGuards(JwtGuard)`:
   ```ts
   @RequirePermissions('users.read')

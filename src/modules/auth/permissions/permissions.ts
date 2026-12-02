@@ -14,7 +14,7 @@ export const PERMISSIONS_KEY = 'permissions'
 
 export const ROLE_PERMISSIONS: Record<UserRole, readonly Permission[]> = {
     [UserRole.ADMIN]: ['users.read', 'users.update', 'users.role', 'users.delete', 'users.support'],
-    [UserRole.MODERATOR]: ['users.read', 'users.support'],
+    [UserRole.MODERATOR]: [], // gets its own permissions when there is something to moderate; users are admin only
     [UserRole.USER]: [],
 }
 
