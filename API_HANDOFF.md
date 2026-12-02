@@ -12,4 +12,25 @@ Shared task list between the **frontend** agent (`../boilerplate-react`) and the
 
 ---
 
-_No open tasks._
+## Permission `settings.manage`
+
+**Status:** `done`
+**From:** frontend
+
+### Request
+
+The dashboard gets a Settings page (site settings, admin only). For now only the permission is needed, the endpoints come in a later task (we will discuss the fields with the user first).
+
+- Add `'settings.manage'` to the `Permission` type and give it to **admin** only in `ROLE_PERMISSIONS`.
+- `/auth/me` for admin then includes it. Nothing else to change.
+
+### Response
+
+Done exactly as requested.
+
+- `'settings.manage'` is added to the `Permission` type and given to admin only.
+- The settings endpoints will use `@RequirePermissions('settings.manage')`.
+- Checked on :3000 with test users. `/auth/me` returns:
+  - admin: `["users.read", "users.update", "users.role", "users.delete", "users.support", "settings.manage"]`;
+  - moderator: `[]`;
+  - user: `[]`.
