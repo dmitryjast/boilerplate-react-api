@@ -46,8 +46,9 @@ export class User {
     @UpdateDateColumn()
     updatedAt!: Date;
 
-    @Column({ nullable: true })
-    verifiedAt!: Date;
+    // null = email not verified. Explicit type: TypeORM can't infer a column type from `Date | null`
+    @Column({ type: 'timestamp', nullable: true })
+    verifiedAt!: Date | null;
 
     // Optional email categories the user opted in to. Missing key = off. Served by /users/me/notifications, not by /auth/me
     @Exclude()

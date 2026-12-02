@@ -110,6 +110,19 @@ export class MailService {
         })
     }
 
+    // Notice after an admin deleted the account. Only link: the public contact page
+    async sendAccountDeletedByAdmin(email: string, name: string, contactUrl: string): Promise<void> {
+        await this.mailerService.sendMail({
+            to: email,
+            subject: 'Your Account Was Deleted',
+            template: 'account-deleted-by-admin',
+            context: {
+                name,
+                contactUrl,
+            }
+        })
+    }
+
     // Notice after the password was changed by the logged-in user. Link to "Forgot password" only, no tokens
     async sendPasswordChanged(email: string, name: string, forgotUrl: string): Promise<void> {
         await this.mailerService.sendMail({

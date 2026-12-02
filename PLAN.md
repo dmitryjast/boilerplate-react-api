@@ -27,6 +27,7 @@ _Последнее обновление: 2026-12-02_
 - [x] `settings.seed`: не создавать дубль, если запись уже есть.
 - [x] Rate limiting (`@nestjs/throttler`) на login / forgot-password / verify-email / send-verification.
 - [x] После сброса пароля удалять все сессии пользователя.
+- [ ] `POST /auth/verify-email` (and `reset-password`?) answer 401 for an invalid / expired link, while everything newer uses 400: the frontend axios interceptor treats 401 as an expired access token. Check with the frontend and switch to 400 (noticed 2026-12-02).
 
 ### P2 — функциональность
 - [ ] `POST /contact` (contact form from the frontend):
@@ -35,7 +36,7 @@ _Последнее обновление: 2026-12-02_
   - [x] Respond without waiting for SMTP: save to `contact_messages`, then send in background (`sentAt` set on success).
   - [x] Rate limit: 5 per 10 min per IP.
   - [ ] Optional: honeypot field.
-- [ ] `UsersController`: CRUD для admin. Заполнить пустой `create-user.dto.ts`.
+- [ ] `UsersController`: CRUD для admin (in progress via handoff tasks: list done; search/filters/sort, role change, delete, support actions next). Заполнить пустой `create-user.dto.ts`.
   - [x] Change password while logged in: `POST /auth/change-password` (handoff task).
   - [x] `PATCH /users/me` (name, firstName, lastName), handoff task from the frontend.
   - [x] `DELETE /users/me` — delete own account (handoff task).
@@ -50,6 +51,7 @@ _Последнее обновление: 2026-12-02_
 - [ ] Чистить просроченные сессии, токены верификации и сброса (cron или при обращении). Sessions: per user on every new session — done; users who never come back still leave rows (needs a periodic job).
 
 ### P3 — инфраструктура и качество
+- [ ] Users search uses `ILIKE '%…%'` (sequential scan). Fine for thousands of rows; for big tables add `pg_trgm` GIN indexes on name / email / first / last name.
 - [ ] Email queue (BullMQ + Redis) with retries: requests only enqueue the email and respond at once, a worker sends it and retries on SMTP errors. Then `forgot-password` / `send-verification` stop waiting for SMTP too. Not now, later.
 - [ ] Обновить `.env.example` до полного списка переменных.
 - [ ] Перевести `process.env` на `ConfigService`. Брать сроки токенов из env или удалить `JWT_EXPIRES_IN`.
@@ -78,6 +80,10 @@ _Последнее обновление: 2026-12-02_
 Новые записи добавлять сверху. Держать примерно 10 последних, старые удалять.
 
 ### 2026-12-02
+- Handoff task "Unverify a user's email (admin)" done: `DELETE /users/:id/verify` → `UsersService.unverifyByAdmin` (conditional update `verifiedAt IS NOT NULL` → null, 404 only when nothing updated and the user doesn't exist, logged). `User.verifiedAt` typed `Date | null` with explicit `type: 'timestamp'` (same DB type, `synchronize` changed nothing). Checked with curl on :3000: 401/403/403/400/404, unverify, repeat (no write, `updatedAt` same), sessions and token untouched, self, verify again. Test users deleted, admin id 7 untouched.
+- Handoff tasks "Users list: search and sort" and "Delete a user (admin)" done. `ListUsersQueryDto`: `search` (`@Trim`, ≤100), `sort` (`USER_SORTS`, `@IsIn`); `UsersService.list` now uses a QueryBuilder (alias `u`): escaped ILIKE over 5 expressions (`concat_ws` for full name), `applySort()` (display name expression, `NULLS FIRST/LAST`, role rank via `array_position` over `ROLE_ORDER`, `id` tie-breaker). `DELETE /users/:id` → `UsersService.deleteByAdmin` (own 403, last-admin lock, CASCADE, log, `sendAccountDeletedByAdmin` after commit) + picture file. Spec renamed to `users.service.admin.spec.ts` (changeRole + deleteByAdmin, 10 tests). Checked with curl on :3000 with 5 test users: all 8 sorts, search cases (full name, case, trim, `%` `_` `\` literal, email part), 400s, paging; delete: own/moderator/user/abc/unknown, children rows 0, picture file removed, old token 401, repeat 404, deleting another admin. Test data deleted, admin id 7 untouched.
+- Handoff task "Edit a user (admin)" done: `GET /users/:id`, `PATCH /users/:id` (reuses `UpdateUserDto` + `updateProfile`), `PATCH /users/:id/role` (`ChangeRoleDto`, `changeRole` now returns void and logs), `POST /users/:id/verify` (`verifyByAdmin`: sets `verifiedAt` only if null + deletes `email_verifications` rows, one transaction, logged). New `common/pipes/ParseIdPipe`, `getForAdmin()` with `USER_DETAIL_COLUMNS`. Admin `:id` routes placed after `me` routes. Checked with curl on :3000 (test users, admin id 7 untouched): ids 400/404, permissions 401/403, PATCH me still works, extra fields (`userRole`, `email`, `password`) stripped, 409, role own/invalid/missing/same/unknown/demote another admin, verify (pending rows deleted, old link rejected, repeat keeps `verifiedAt`). Last-admin rule covered by the unit test (not testable via curl without touching the real admin). Note: global `ValidationPipe` converts numeric params with `Number()` (`1e3` → 1000) before param pipes.
+- Handoff task "Users list (admin)" done: `GET /users` (`@RequirePermissions('users.read')`), `ListUsersQueryDto` (page 1–1 000 000, limit 1–100), `UsersService.list()` with an explicit column `select` (removed the unused `findAll()` that returned whole rows). Checked with curl on :3000 (test users + SQL roles): 401 / 403 user / 403 moderator / 200 admin, live demotion → 403, exact fields, picture URL, invalid values 400, past end → `[]`, unknown params ignored, `limit=1` walk over all users matches SQL order. Test users deleted, admin id 7 untouched.
 - Handoff task "Moderator: no access to users" done: `ROLE_PERMISSIONS.moderator = []` (users admin page is admin only, user's decision; role kept for future moderation). Guard spec updated. Checked: test moderator → `/auth/me` `permissions: []`.
 - Handoff task "Roles and permissions" done. `UserRole` = `admin` | `moderator` | `user` (`editor` / `manager` removed; the DB had no such rows, `synchronize` rebuilt the enum). `auth/permissions/`: `Permission` union + `ROLE_PERMISSIONS` + `permissionsOf()` / `hasPermissions()`, `@RequirePermissions(...)` (= `JwtGuard` + `PermissionsGuard`, 403 with a message). Removed the unused `@Roles` / `RolesGuard` (and the duplicated `ROLES_KEY`). Fresh role: access token is now `{ userId, type }`, `JwtStrategy` loads the user by id on each request (one PK query) → role changes and account deletion apply immediately. `/auth/me` returns `permissions`. `UsersService.changeRole()` with the safety rules (not own role, not the last admin; admin rows locked `FOR UPDATE` in a transaction) — the endpoint comes with the admin Users task. Kept 403 for an admin deleting their own account (the frontend already shows this). Checked with curl on :3000: test user → `user []`, SQL role change → `/auth/me` with the same token shows `moderator` / `admin` with their permissions, refresh as Bearer 401, deleted user's token 401. Unit tests: guard (4) and changeRole (5) pass. Test user deleted, admin id 7 untouched.
 - Mistake to avoid: I ran `git stash` / `stash pop` to compare lint output while the user's watch server was running — it reloaded twice on the reverted code. Nothing broke (enum stayed `{admin,moderator,user}`), but don't touch the working tree that way.

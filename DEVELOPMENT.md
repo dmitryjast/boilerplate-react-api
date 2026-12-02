@@ -48,6 +48,7 @@ src/
   app.module.ts          # ConfigModule (global), TypeORM, подключение модулей
   common/
     transforms/          # @Trim() and other shared class-transformer decorators
+    pipes/               # ParseIdPipe (route :id → positive int4, else 400)
   modules/
     auth/
       auth.controller.ts / auth.service.ts   # все auth-роуты и логика
@@ -90,6 +91,8 @@ test/                    # e2e
   It applies `JwtGuard` + `PermissionsGuard`: 401 without a valid token, 403 `"You don't have permission to do this."` unless the role has **every** listed permission.
 - The role is read from the DB on each request (see «Аутентификация»), so promotion / demotion applies at once.
 - `GET /auth/me` returns `permissions: string[]` for the frontend's menus and buttons; the API re-checks on every request.
+- Admin routes on `/users/:id` are declared **after** the `/users/me` routes in `UsersController`: Express matches in declaration order, `:id` first would catch `me`. Admin responses use explicit column lists (`USER_LIST_COLUMNS` / `USER_DETAIL_COLUMNS` in `UsersService`), never the whole entity.
+- Admin actions (role change, manual verify / unverify, delete) are logged with Nest `Logger` (`User X … by user Y`); no audit table yet.
 - Safety rules live in `UsersService.changeRole(actorId, targetId, role)`: no changing your own role (403), the last admin can't be demoted (403). `assertAnotherAdminExists()` locks the admin rows (`SELECT … FOR UPDATE`) inside the transaction, so two concurrent demotions can't leave zero admins; reuse it for deleting another admin. Admins still can't delete their own account (`DELETE /users/me` → 403).
 
 ### Email-верификация и сброс пароля
@@ -162,6 +165,13 @@ test/                    # e2e
 | POST | `/auth/change-password` | JwtGuard | `{ currentPassword, newPassword(min 8), logoutOtherDevices?(default true) }` | `{ message: 'Password changed.' }`. With `logoutOtherDevices` all sessions are deleted and this device gets a new one (new refresh cookie). Cancels a pending email change, notice email with a link to `/forgot`. 400 wrong / same password. 10 / 15 min |
 | POST | `/auth/confirm-email-change` | — | `{ userId, token, logoutOtherDevices?(default true) }` | `{ message: 'Email changed.' }`. 400 invalid/expired/none, 409 email taken meanwhile (pending change is dropped). 10 / 15 min |
 | POST | `/auth/cancel-email-change` | — | `{ userId, token }` (cancel token from the old-email notice) | `{ message }`; deletes the pending change and all sessions. 400 invalid/used. 10 / 15 min |
+| GET | `/users?page=&limit=&search=&sort=` | `users.read` (admin) | — | `{ items, total, page, limit }`, `total` = matches. `page` int 1–1 000 000 (default 1), `limit` int 1–100 (default 20); past the end → `items: []`. `search` (trimmed, ≤100): case-insensitive contains on name / email / firstName / lastName / "first last", `% _ \` literal. `sort` (default `-createdAt`): `[-]createdAt`, `[-]name` (display name: "first last" or username, lower), `[-]verified` (nulls first / last), `[-]role` (admin→moderator→user, then `createdAt DESC`); always `id` last. Invalid → 400. Item = only `id, name, email, firstName, lastName, userPicture (URL), userRole, verifiedAt, createdAt`. Later: `role`, `verified` filters |
+| GET | `/users/:id` | `users.read` (admin) | — | User with the list fields + `updatedAt`. `:id` → `ParseIdPipe` (int 1…2^31−1, else 400), 404 unknown |
+| PATCH | `/users/:id` | `users.update` (admin) | same as `PATCH /users/me` (`UpdateUserDto`) | Same user fields. 409 name taken |
+| PATCH | `/users/:id/role` | `users.role` (admin) | `{ role }` | Same user fields. 403 own role / last admin, 400 invalid role. Logged |
+| DELETE | `/users/:id` | `users.delete` (admin) | — | `{ message: 'User deleted.' }`. 403 own id / last admin (admin rows locked like `changeRole`). CASCADE cleanup + picture file deleted, `account-deleted-by-admin.hbs` notice (link to `/contact`) after commit in background. Logged |
+| DELETE | `/users/:id/verify` | `users.support` (admin) | — | Same user fields with `verifiedAt: null`; already unverified → 200, no write. Sessions / pending email change untouched, no email. Logged |
+| POST | `/users/:id/verify` | `users.support` (admin) | — | Same user fields. Sets `verifiedAt` (kept if already set) and deletes pending verification tokens/codes. Logged |
 | PATCH | `/users/me` | JwtGuard | `{ name?(min 2), firstName?(max 50), lastName?(max 50) }`, all trimmed; only sent fields change, `""` in first/last name → `null`; `name: null` → 400; other fields stripped | Updated `User` (same as `/auth/me`). 409 if `name` is taken by another user (case-insensitive) |
 | DELETE | `/users/me` | JwtGuard | `{ currentPassword }` | `{ message: 'Account deleted.' }`, refresh cookie cleared, notice email in background. Hard delete, children go by CASCADE. 400 wrong password, 403 admin. 10 / 15 min |
 | POST | `/users/me/picture` | JwtGuard | multipart, one file `picture` (JPG/PNG/WebP, ≤2 MB, ≤40 MP) | Updated `User`, `userPicture` = full URL. 400 bad/unsupported/corrupted/too many pixels/no file, 413 over 2 MB. 10 / 15 min |
@@ -176,7 +186,7 @@ test/                    # e2e
 | DELETE | `/users/me/email` | JwtGuard | — | `{ message }`, 200 even if nothing was pending |
 | POST | `/contact` | — | `{ name(2–100), email, subject(3–150), message(10–2000) }`, all trimmed | `{ message }` right away. Saves to `contact_messages`, then sends `[Contact] <subject>` to `CONTACT_EMAIL` in background (`replyTo` = sender); `sentAt` is set on success, NULL means not sent |
 
-Controller `/settings` is declared but has no routes yet. `/users` has only the `/users/me` routes.
+Controller `/settings` is declared but has no routes yet.
 
 ## Переменные окружения
 
